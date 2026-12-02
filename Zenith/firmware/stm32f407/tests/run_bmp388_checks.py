@@ -1,4 +1,4 @@
-"""Run actual driver/application ARM C on Unicorn with a mocked sensor.
+"""Run ARM acquisition and CSV logger checks on Unicorn with simulated devices.
 
 Requires Python and unicorn==2.1.4. Dependencies may be installed ONLY in
 build/checks/python_deps with pip --target; this script never installs packages,
@@ -70,36 +70,49 @@ SECTIONS {
  .ARM.exidx : { *(.ARM.exidx*) } > FLASH
  .data : { *(.data*) } > RAM AT> FLASH
  .bss (NOLOAD) : { *(.bss*) *(COMMON) } > RAM
+ _end = ALIGN(8);
+ _estack = ORIGIN(RAM) + LENGTH(RAM);
+ _Min_Stack_Size = 4K;
 }
 """, encoding="ascii")
-elf = OUT / "checks.elf"
-subprocess.run([str(tools / "arm-none-eabi-gcc.exe"), "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft",
-    "-std=gnu11", "-O0", "-g3", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections",
-    "-ICore/Inc", f"-I{OUT}", "tests/check_bmp388.c", "Core/Src/bmp388.c", "Core/Src/application.c",
-    "Core/Src/barometric_altitude.c",
-    "-nostdlib", f"-Wl,-T,{linker}", "-Wl,--gc-sections", "-Wl,--start-group", "-lc", "-lm", "-lgcc",
-    "-Wl,--end-group", "-o", str(elf)], cwd=ROOT, check=True)
-nm = subprocess.check_output([str(tools / "arm-none-eabi-nm.exe"), "-n", str(elf)], text=True)
-symbols = {parts[2]: int(parts[0],16) for line in nm.splitlines() if len(parts := line.split()) == 3}
 
-uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
-uc.mem_map(0x08000000, 0x100000)
-uc.mem_map(0x20000000, 0x20000)
-data = elf.read_bytes()
-assert data[:5] == b"\x7fELF\x01", "Expected ELF32"
-phoff = struct.unpack_from("<I", data, 28)[0]
-phentsize, phnum = struct.unpack_from("<HH", data, 42)
-for i in range(phnum):
-    kind, offset, vaddr, _, filesz, memsz, _, _ = struct.unpack_from("<8I", data, phoff + i*phentsize)
-    if kind == 1 and memsz:
-        if filesz:
-            uc.mem_write(vaddr, data[offset:offset+filesz])
-uc.reg_write(UC_ARM_REG_SP, 0x20020000)
-uc.reg_write(UC_ARM_REG_LR, symbols["Test_Done"] | 1)
-uc.emu_start(symbols["Test_Run"] | 1, symbols["Test_Done"], count=150000000)
-assert uc.reg_read(UC_ARM_REG_PC) == symbols["Test_Done"], "Instruction limit reached before tests completed"
-read_word = lambda name: struct.unpack("<I", uc.mem_read(symbols[name], 4))[0]
-count, failures, first = [read_word(name) for name in ("test_count", "test_failures", "test_first_failure")]
-print(f"ARM software checks: {count} assertions, {failures} failures; first failing C line: {first}")
-if failures or count < 80:
+
+def run_checks(name, sources, minimum):
+    elf = OUT / f"{name}.elf"
+    subprocess.run([str(tools / "arm-none-eabi-gcc.exe"), "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft",
+        "-std=gnu11", "-O0", "-g3", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections",
+        "-ICore/Inc", f"-I{OUT}", "-isystem", "ThirdParty/fatfs", *sources,
+        "-nostdlib", f"-Wl,-T,{linker}", "-Wl,--gc-sections", "-Wl,-u,Test_Done",
+        "-Wl,--start-group", "-lc", "-lm", "-lgcc", "-Wl,--end-group", "-o", str(elf)],
+        cwd=ROOT, check=True)
+    nm = subprocess.check_output([str(tools / "arm-none-eabi-nm.exe"), "-n", str(elf)], text=True)
+    symbols = {parts[2]: int(parts[0], 16) for line in nm.splitlines() if len(parts := line.split()) == 3}
+
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    uc.mem_map(0x08000000, 0x100000)
+    uc.mem_map(0x20000000, 0x20000)
+    data = elf.read_bytes()
+    assert data[:5] == b"\x7fELF\x01", "Expected ELF32"
+    phoff = struct.unpack_from("<I", data, 28)[0]
+    phentsize, phnum = struct.unpack_from("<HH", data, 42)
+    for i in range(phnum):
+        kind, offset, vaddr, _, filesz, _, _, _ = struct.unpack_from("<8I", data, phoff + i * phentsize)
+        if kind == 1 and filesz:
+            uc.mem_write(vaddr, data[offset:offset + filesz])
+    uc.reg_write(UC_ARM_REG_SP, 0x20020000)
+    uc.reg_write(UC_ARM_REG_LR, symbols["Test_Done"] | 1)
+    uc.emu_start(symbols["Test_Run"] | 1, symbols["Test_Done"], count=150000000)
+    assert uc.reg_read(UC_ARM_REG_PC) == symbols["Test_Done"], f"{name}: instruction limit reached"
+    count, failures, first = [struct.unpack("<I", uc.mem_read(symbols[key], 4))[0]
+                             for key in ("test_count", "test_failures", "test_first_failure")]
+    print(f"{name}: {count} assertions, {failures} failures; first failing C line: {first}")
+    return failures == 0 and count >= minimum
+
+
+acquisition_ok = run_checks("checks", ["tests/check_bmp388.c", "Core/Src/bmp388.c",
+                                       "Core/Src/application.c", "Core/Src/barometric_altitude.c"], 183)
+logger_ok = run_checks("sd_logger_checks", ["tests/check_sd_logger.c", "Core/Src/sd_logger.c",
+                                           "ThirdParty/fatfs/ff.c", "Core/Src/sysmem.c",
+                                           "Core/Src/syscall.c"], 30)
+if not acquisition_ok or not logger_ok:
     raise SystemExit(1)

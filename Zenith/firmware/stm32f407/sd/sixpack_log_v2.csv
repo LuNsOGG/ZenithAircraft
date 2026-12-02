@@ -1,0 +1,9 @@
+format_version,record,time_us,sequence,pressure_pa,temperature_c,valid,reference_pa,bmp_flags,bmp_result,sd_samples_dropped,sd_events_dropped,bmp_events_overrun,relative_altitude_m,estimated_altitude_m,relative_valid,estimated_valid
+2,sample,24990,1,84379.231,23.962,1,,1,1,,,,,1516.526,0,1
+2,sample,13005090,2549,84377.188,23.970,1,,1,1,,,,0.003,1516.724,1,1
+2,reference_set,13005090,2549,,,,84377.156,,,,,,,,,
+2,sample,13010180,2550,84376.938,23.970,1,,1,1,,,,0.004,1516.725,1,1
+2,status,13010500,,,,,,,,0,0,0,,,,
+2,reference_clear,15104000,,,,,,,,,,,,,,
+2,sample,15105100,2962,84378.188,23.980,1,,1,1,,,,,1516.658,0,1
+2,sample,15110190,2963,,,0,,0,10,,,,,,0,0

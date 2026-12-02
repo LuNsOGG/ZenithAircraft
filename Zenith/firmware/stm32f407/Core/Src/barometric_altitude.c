@@ -87,9 +87,10 @@ void BarometricAltitude_Invalidate(void)
     }
 }
 
-void BarometricAltitude_Poll(uint32_t now_us)
+bool BarometricAltitude_Poll(uint32_t now_us)
 {
-    if (g_baro_zero_request != 0U) {
+    const bool zero_requested = g_baro_zero_request != 0U;
+    if (zero_requested) {
         g_baro_zero_request = 0U;
         g_baro_reference_ready = g_baro_valid = 0U;
         g_baro_reference_pa = g_baro_reference_std_pa = 0.0;
@@ -102,6 +103,7 @@ void BarometricAltitude_Poll(uint32_t now_us)
     if (g_baro_estimated_valid != 0U && (uint32_t)(now_us - estimated_time_us) >= BARO_STALE_US) {
         BarometricAltitude_Invalidate();
     }
+    return zero_requested;
 }
 
 void BarometricAltitude_Update(double pressure_pa, uint32_t timestamp_us)

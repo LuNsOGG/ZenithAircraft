@@ -1,6 +1,7 @@
 #ifndef ZENITH_BAROMETRIC_ALTITUDE_H
 #define ZENITH_BAROMETRIC_ALTITUDE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 enum barometric_altitude_state {
@@ -29,7 +30,8 @@ extern volatile uint32_t g_baro_zero_request;
 
 /* All functions run in main, never in an ISR. Times are modular TIM5 us. */
 void BarometricAltitude_Init(void);
-void BarometricAltitude_Poll(uint32_t now_us);
+/* Returns true when the pending ZERO request was applied. */
+bool BarometricAltitude_Poll(uint32_t now_us);
 /* Exactly once per fresh, numerically valid, temporally clean pressure sample.
  * The caller rejects backlog, uncertain timestamps and long-period flags.
  */

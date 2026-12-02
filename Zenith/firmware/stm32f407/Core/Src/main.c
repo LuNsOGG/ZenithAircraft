@@ -18,12 +18,14 @@
 
 #include "main.h"
 #include "application.h"
+#include "sd_export.h"
+#include "sd_logger.h"
 #include "serial_output.h"
 
 #include <stddef.h>
 
 /* Minimal register subset for this platform check, from ST RM0090 and PM0214.
- * SPI1/PB0 acquire BMP388 data. Only USB uses HSE/PLL; no HAL or RTOS.
+ * SPI1/PB0 acquire BMP388 data. USB and SDIO share the 48 MHz PLL output.
  * Keep these definitions private until the platform libraries are integrated.
  */
 #define REG32(address) (*(volatile uint32_t *)(uintptr_t)(address))
@@ -140,6 +142,7 @@ volatile uint32_t g_platform_ready;
 volatile uint32_t g_platform_error;
 volatile uint32_t g_tim2_irq_count;
 volatile uint32_t g_main_wake_count;
+static uint32_t service_tick;
 
 /* ST startup calls this BEFORE .data/.bss initialization.
  * Only registers and the link-time vector address may be used here.
@@ -265,8 +268,8 @@ uint32_t Platform_TimeUs(void)
 uint32_t Platform_USB_Init(void)
 {
     uint32_t remaining = CLOCK_WAIT_LIMIT;
-    /* HCLK/PCLK/TIM clocks stay at HSI 16 MHz. PLL is USB-only.
-     * Reference schematic Y2: 8 MHz. M=8, N=192, Q=4 -> USB 48 MHz.
+    /* HCLK/PCLK/TIM clocks stay at HSI 16 MHz.
+     * Reference schematic Y2: 8 MHz. M=8, N=192, Q=4 -> USB/SDIO 48 MHz.
      */
     RCC_CR &= ~(1U << 24);
     while ((RCC_CR & (1U << 25)) != 0U) {
@@ -422,6 +425,21 @@ void HardFault_Handler(void)
     Platform_Stop(PLATFORM_ERROR_HARDFAULT);
 }
 
+static void ServiceRealtime(uint32_t tick)
+{
+    service_tick = tick;
+    Application_Poll(tick);
+    SerialOutput_Poll();
+}
+
+void Platform_ServiceWhileStorage(void)
+{
+    const uint32_t tick = g_tim2_irq_count;
+    if (tick != service_tick) {
+        ServiceRealtime(tick);
+    }
+}
+
 int main(void)
 {
     __asm volatile ("cpsid i" ::: "memory");
@@ -440,7 +458,8 @@ int main(void)
          * Debugger wakeups can make this differ from the IRQ count.
          */
         ++g_main_wake_count;
-        Application_Poll(g_tim2_irq_count);
-        SerialOutput_Poll();
+        ServiceRealtime(g_tim2_irq_count);
+        SdLogger_Poll();
+        SdExport_Poll();
     }
 }

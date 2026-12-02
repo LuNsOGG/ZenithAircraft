@@ -1,0 +1,14 @@
+format_version,record,time_us,sequence,pressure_pa,temperature_c,valid,reference_pa,bmp_flags,bmp_result,sd_samples_dropped,sd_events_dropped,bmp_events_overrun
+1,sample,13000000,2548,84000.125,22.375,1,,1,1,,,
+1,sample,13005090,2549,84000.188,22.375,1,,1,1,,,
+1,reference_set,13005090,2549,,,,84000.156,,,,,
+1,sample,13010180,2550,83999.938,22.375,1,,1,1,,,
+1,status,13010500,,,,,,,,0,0,0
+1,reference_clear,15104000,,,,,,,,,,
+1,sample,15105100,2962,84001.188,22.406,1,,1,1,,,
+1,sample,18111000,3552,84001.313,22.438,1,,1,1,,,
+1,reference_set,18111000,3552,,,,84001.266,,,,,
+1,sample,18116090,3553,,,0,,0,10,,,
+1,sample,18121180,3554,84001.125,22.438,1,,1,1,,,
+1,sample,18136450,3557,84000.938,22.438,1,,1,1,,,
+1,status,18140000,,,,,,,,2,0,0

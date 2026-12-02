@@ -2,6 +2,7 @@
 #include "application.h"
 #include "main.h"
 #include "barometric_altitude.h"
+#include "sd_logger.h"
 #include <math.h>
 #include <string.h>
 #include "golden_vectors.h"
@@ -14,11 +15,36 @@ static uint32_t fail_read;
 static uint32_t inject_irq;
 static uint32_t reject_int_write;
 static uint32_t data_reads;
+static uint32_t log_samples, log_sets, log_clears;
 
 #define CHECK(expression) do { ++test_count; if (!(expression)) { \
     ++test_failures; if (test_first_failure == 0U) test_first_failure = __LINE__; } } while (0)
 
 uint32_t Platform_TimeUs(void) { return now_us; }
+
+uint32_t SdLogger_Sample(uint32_t time_us, const bmp388_sample_t *sample,
+                         bmp388_result_t result, uint32_t flags, sd_log_altitudes_t altitudes)
+{
+    (void)time_us;
+    (void)sample;
+    (void)result;
+    (void)flags;
+    (void)altitudes;
+    return ++log_samples;
+}
+
+void SdLogger_ReferenceSet(uint32_t time_us, uint32_t sequence, double pressure_pa)
+{
+    CHECK(time_us == g_bmp388_sample_time_us && sequence == log_samples);
+    CHECK(pressure_pa == g_baro_reference_pa);
+    ++log_sets;
+}
+
+void SdLogger_ReferenceClear(uint32_t time_us)
+{
+    CHECK(time_us == now_us && g_baro_reference_ready == 0U);
+    ++log_clears;
+}
 
 static void Put16(uint8_t *data, int32_t value)
 {
@@ -332,6 +358,7 @@ void Test_Run(void)
     CHECK(g_baro_valid == 0U && g_baro_reference_ready == 1U);
     g_baro_zero_request = 1U; Application_Poll(15141U);
     CHECK(g_baro_zero_request == 0U && g_baro_reference_ready == 0U);
+    CHECK(log_sets == 1U && log_clears == 1U);
     CHECK(g_baro_state == BARO_CAPTURING && g_baro_reference_samples == 0U);
     CheckAltitude();
     Test_Done();

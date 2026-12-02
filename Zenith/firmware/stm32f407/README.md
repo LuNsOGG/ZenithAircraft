@@ -14,6 +14,10 @@ Las versiones de herramientas del proyecto quedan registradas en `.settings/bund
 
 La compilación genera `build/Debug/zenith_aircraft.elf`, `.hex`, `.bin` y `.map` al seleccionar `Debug`. Compilar no carga firmware ni modifica la placa. Los productos de construcción están excluidos de Git mediante el `.gitignore` local.
 
+## Registro autónomo en microSD
+
+El registrador guarda presión, temperatura y ambas alturas filtradas desde el arranque por SDIO, junto con los eventos del cero y los contadores de pérdida. La [guía del registrador](sd/README.md) incluye el cableado, los contratos CSV v1 y v2, la descarga por USB-C, la compilación y las pruebas de banco. Los ejemplos para SIL SixPack están disponibles en [v1](sd/sixpack_log_v1.csv) y [v2](sd/sixpack_log_v2.csv).
+
 ## Estructura y alcance actual
 
 - `Core/Inc`: cabeceras de los módulos previstos.
@@ -254,7 +258,7 @@ La segunda salida usa directamente `H(P_actual)` con presión estándar de 10132
 
 ### Comprobaciones de software reproducibles
 
-`tests/check_bmp388.c` se compila para ARM y se ejecuta con un transporte de registros simulado mediante `tests/run_bmp388_checks.py`. Los vectores de compensación se generan independientemente con aritmética decimal de 60 dígitos y ejercitan los 14 coeficientes, incluidos valores con signo. También se verifican datos nuevos, configuración, errores, notificaciones acumuladas, eventos durante una lectura, frecuencia simulada de 200 Hz, timeouts, valores fuera de rango, recuperación y desbordamiento de los relojes. Se conservan las comprobaciones anteriores y se añaden captura de referencia, media/desviación, rechazo de duplicados y ventanas incompletas, signos y vectores independientes de altura, filtro con intervalos variables, cadencia cercana a 196 Hz, cero manual, conservación de la referencia ante fallos e independencia/obsolescencia de la altitud estimada. La prueba actual pasa **183 aserciones, cero fallos**. Los vectores de altura y las estadísticas esperadas también se calculan con Decimal de 60 dígitos, sin usar las funciones matemáticas C del módulo. El monitor añade ocho pruebas del decodificador, que también pasaron.
+`tests/check_bmp388.c` se compila para ARM y se ejecuta con un transporte de registros simulado mediante `tests/run_bmp388_checks.py`. Los vectores de compensación se generan independientemente con aritmética decimal de 60 dígitos y ejercitan los 14 coeficientes, incluidos valores con signo. También se verifican datos nuevos, configuración, errores, notificaciones acumuladas, eventos durante una lectura, frecuencia simulada de 200 Hz, timeouts, valores fuera de rango, recuperación y desbordamiento de los relojes. Se conservan las comprobaciones anteriores y se añaden captura de referencia, media/desviación, rechazo de duplicados y ventanas incompletas, signos y vectores independientes de altura, filtro con intervalos variables, cadencia cercana a 196 Hz, cero manual, conservación de la referencia ante fallos e independencia/obsolescencia de la altitud estimada. Los vectores de altura y las estadísticas esperadas también se calculan con Decimal de 60 dígitos, sin usar las funciones matemáticas C del módulo. El mismo ejecutor comprueba los eventos del cero entregados al registrador y el CSV de FatFs en una tarjeta simulada.
 
 Requiere Python y `unicorn==2.1.4`. La dependencia de estas pruebas está aislada en `build/checks/python_deps`; no se modificó Python global. Para repetir desde esta carpeta con un Python que tenga esa dependencia disponible:
 

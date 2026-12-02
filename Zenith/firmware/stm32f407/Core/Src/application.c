@@ -1,6 +1,7 @@
 #include "application.h"
 #include "main.h"
 #include "barometric_altitude.h"
+#include "sd_logger.h"
 
 /* Cooperative startup waits and one health probe/second while streaming.
  * Samples are requested only by data-ready notifications, never by this tick.
@@ -197,17 +198,31 @@ static void ServiceDataReady(void)
         ++g_bmp388_error_count;
     }
     g_bmp388_sample_flags = flags;
+    const uint32_t reference_was_ready = g_baro_reference_ready;
     if (flags == BMP388_SAMPLE_VALID) {
         BarometricAltitude_Update(sample.pressure_pa, timestamp);
     } else {
         BarometricAltitude_Invalidate();
+    }
+    const sd_log_altitudes_t altitudes = {
+        .relative_m = g_baro_altitude_filtered_m,
+        .estimated_m = g_baro_altitude_estimated_filtered_m,
+        .relative_valid = g_baro_valid != 0U && g_baro_reference_ready != 0U,
+        .estimated_valid = g_baro_estimated_valid != 0U
+    };
+    const uint32_t sequence = SdLogger_Sample(timestamp, &sample, result, flags, altitudes);
+    if (reference_was_ready == 0U && g_baro_reference_ready != 0U) {
+        SdLogger_ReferenceSet(timestamp, sequence, g_baro_reference_pa);
     }
 }
 
 void Application_Poll(uint32_t tick)
 {
     bmp388_result_t result;
-    BarometricAltitude_Poll(Platform_TimeUs());
+    const uint32_t now_us = Platform_TimeUs();
+    if (BarometricAltitude_Poll(now_us)) {
+        SdLogger_ReferenceClear(now_us);
+    }
     if (g_bmp388_state == 0U || g_bmp388_state == 3U) {
         const uint32_t delay = g_bmp388_state == 0U ? FIRST_PROBE_TICKS : PROBE_PERIOD_TICKS;
         if ((uint32_t)(tick - state_tick) < delay) {

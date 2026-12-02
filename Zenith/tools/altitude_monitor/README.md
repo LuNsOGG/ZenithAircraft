@@ -56,9 +56,7 @@ la etapa, `ref` presión de referencia en Pa, `n` muestras, `std` desviación en
 `err` errores BMP388, `overruns` avisos excedentes y `zero` órdenes aceptadas.
 Los timestamps son relojes de la placa, no UTC ni una referencia externa.
 
-La única orden aceptada es `ZERO\n`. No hay órdenes de reset, programación ni
-gestión de archivos. El decodificador rechaza versiones incompatibles, campos
-incoherentes/no finitos y líneas excesivas, y recupera sincronía en el siguiente LF.
+El monitor envía `ZERO\n` para cambiar el cero. La [herramienta de descarga de CSV](../../firmware/stm32f407/sd/README.md#descargar-por-usb-c) usa el mismo puerto COM y distingue sus mensajes de las tramas de alturas. El decodificador rechaza versiones incompatibles, campos incoherentes/no finitos y líneas excesivas, y recupera sincronía en el siguiente LF.
 La velocidad configurada al abrir el COM es 115200 por compatibilidad con la API
 serial de la PC; no configura un UART físico ni limita USB a esa tasa.
 

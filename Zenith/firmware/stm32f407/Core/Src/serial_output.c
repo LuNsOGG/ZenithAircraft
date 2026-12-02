@@ -2,6 +2,7 @@
 #include "application.h"
 #include "barometric_altitude.h"
 #include "main.h"
+#include "sd_export.h"
 
 #include "stm32f4xx.h"
 #include "tusb.h"
@@ -10,7 +11,8 @@
 #include <string.h>
 
 #define TELEMETRY_PERIOD_US 50000U
-#define COMMAND_LIMIT 16U
+#define COMMAND_LIMIT 32U
+#define TELEMETRY_FRAME_BYTES 512U
 
 volatile uint32_t g_usb_ready;
 volatile uint32_t g_usb_error;
@@ -102,17 +104,19 @@ void SerialOutput_Init(void)
 
 static void ReceiveCommands(void)
 {
-    /* Bounded RX work. Only ZERO is recognized; no reset/flash commands. */
+    /* Bounded RX work. Storage commands are only queued here. */
     uint32_t budget = 64U;
     while (budget-- != 0U && tud_cdc_available() != 0U) {
         const char byte = (char)tud_cdc_read_char();
         if (byte == '\r') continue;
         if (byte == '\n') {
             command[command_length] = '\0';
-            if (command_overflow == 0U && strcmp(command, "ZERO") == 0) {
+            if (command_overflow != 0U) {
+                ++g_usb_command_error_count;
+            } else if (strcmp(command, "ZERO") == 0) {
                 g_baro_zero_request = 1U;
                 ++g_usb_zero_count;
-            } else {
+            } else if (!SdExport_Request(command)) {
                 ++g_usb_command_error_count;
             }
             command_length = command_overflow = 0U;
@@ -122,6 +126,19 @@ static void ReceiveCommands(void)
             command_overflow = 1U;
         }
     }
+}
+
+bool SerialOutput_TrySendExport(const char *frame, size_t length)
+{
+    if (g_usb_connected == 0U ||
+        tud_cdc_write_available() < length + TELEMETRY_FRAME_BYTES) {
+        return false;
+    }
+    if (tud_cdc_write(frame, (uint32_t)length) != length) {
+        return false;
+    }
+    (void)tud_cdc_write_flush();
+    return true;
 }
 
 void SerialOutput_Poll(void)
@@ -137,7 +154,7 @@ void SerialOutput_Poll(void)
     if (g_usb_connected == 0U) return;
     const uint32_t rel_ok = g_baro_valid != 0U && g_baro_reference_ready != 0U;
     const uint32_t asl_ok = g_baro_estimated_valid;
-    char line[512];
+    char line[TELEMETRY_FRAME_BYTES];
     const int length = snprintf(line, sizeof(line),
         "{\"v\":1,\"seq\":%lu,\"ms\":%lu,\"p\":%.2f,\"t\":%.2f,"
         "\"rel\":%.3f,\"asl\":%.3f,\"rel_ok\":%lu,\"asl_ok\":%lu,"

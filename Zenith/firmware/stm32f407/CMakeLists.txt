@@ -32,7 +32,11 @@ target_sources(${PROJECT_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/application.c
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/bmp388.c
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/barometric_altitude.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/sd_logger.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/sd_diskio.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/sd_export.c
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/serial_output.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/fatfs/ff.c
   ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/tinyusb/src/tusb.c
   ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/tinyusb/src/common/tusb_fifo.c
   ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/tinyusb/src/device/usbd.c
@@ -48,6 +52,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/usb
 )
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/fatfs
   ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/tinyusb/src
   ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/cmsis_device_f4/Include
   ${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/cmsis_core/CMSIS/Core/Include

@@ -1,6 +1,7 @@
 #include "serial_output.h"
 #include "application.h"
 #include "barometric_altitude.h"
+#include "bmi160.h"
 #include "main.h"
 #include "sd_export.h"
 
@@ -21,6 +22,7 @@ volatile uint32_t g_usb_connected;
 volatile uint32_t g_usb_irq_count;
 volatile uint32_t g_usb_frame_count;
 volatile uint32_t g_usb_drop_count;
+volatile uint32_t g_usb_imu_drop_count;
 volatile uint32_t g_usb_zero_count;
 volatile uint32_t g_usb_command_error_count;
 
@@ -29,6 +31,7 @@ static uint32_t sequence;
 static uint32_t command_length;
 static uint32_t command_overflow;
 static char command[COMMAND_LIMIT];
+static bool imu_streaming;
 
 /* Private development VID/PID, not a production USB identity. */
 static const tusb_desc_device_t device_descriptor = {
@@ -79,6 +82,15 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 
 uint32_t tusb_time_millis_api(void) { return g_tim2_irq_count; }
 
+void tud_cdc_line_state_cb(uint8_t interface, bool dtr, bool rts)
+{
+    (void)interface;
+    (void)rts;
+    if (!dtr) {
+        imu_streaming = false;
+    }
+}
+
 void OTG_FS_IRQHandler(void)
 {
     ++g_usb_irq_count;
@@ -89,8 +101,10 @@ void SerialOutput_Init(void)
 {
     g_usb_ready = g_usb_error = g_usb_mounted = g_usb_connected = 0U;
     g_usb_irq_count = g_usb_frame_count = g_usb_drop_count = 0U;
+    g_usb_imu_drop_count = 0U;
     g_usb_zero_count = g_usb_command_error_count = 0U;
     sequence = command_length = command_overflow = 0U;
+    imu_streaming = false;
     last_tx_us = Platform_TimeUs();
     g_usb_error = Platform_USB_Init();
     if (g_usb_error != 0U) return; /* Acquisition still runs if USB clock fails. */
@@ -116,6 +130,10 @@ static void ReceiveCommands(void)
             } else if (strcmp(command, "ZERO") == 0) {
                 g_baro_zero_request = 1U;
                 ++g_usb_zero_count;
+            } else if (strcmp(command, "IMU ON") == 0) {
+                imu_streaming = g_usb_connected != 0U;
+            } else if (strcmp(command, "IMU OFF") == 0) {
+                imu_streaming = false;
             } else if (!SdExport_Request(command)) {
                 ++g_usb_command_error_count;
             }
@@ -141,12 +159,59 @@ bool SerialOutput_TrySendExport(const char *frame, size_t length)
     return true;
 }
 
+static bool SendTelemetry(const char *frame, int length, size_t capacity)
+{
+    if (length <= 0 || (size_t)length >= capacity ||
+        tud_cdc_write_available() < (uint32_t)length ||
+        tud_cdc_write(frame, (uint32_t)length) != (uint32_t)length) {
+        return false;
+    }
+    (void)tud_cdc_write_flush();
+    return true;
+}
+
+static void SendBmi160(char *line, size_t capacity)
+{
+    const uint32_t tick_ms = g_tim2_irq_count;
+    const bool valid = Bmi160_IsFresh(tick_ms);
+    const bmi160_sample_t sample = g_bmi160_sample;
+    const bmi160_status_t status = g_bmi160_status;
+    const char *motion = "\"a_mm_s2\":null,\"g_mdps\":null";
+    char axes[96];
+    if (valid) {
+        const int length = snprintf(axes, sizeof axes,
+            "\"a_mm_s2\":[%ld,%ld,%ld],\"g_mdps\":[%ld,%ld,%ld]",
+            (long)sample.accel_mm_s2[0], (long)sample.accel_mm_s2[1], (long)sample.accel_mm_s2[2],
+            (long)sample.gyro_mdeg_s[0], (long)sample.gyro_mdeg_s[1], (long)sample.gyro_mdeg_s[2]);
+        if (length <= 0 || (size_t)length >= sizeof axes) {
+            ++g_usb_imu_drop_count;
+            return;
+        }
+        motion = axes;
+    }
+    const int length = snprintf(line, capacity,
+        "{\"imu\":1,\"seq\":%lu,\"ms\":%lu,\"age_ms\":%lu,\"ok\":%u,\"sat\":%u,"
+        "\"addr\":%u,\"id\":%u,\"state\":%u,\"err\":%u,\"errors\":%lu,\"drops\":%lu,%s}\n",
+        (unsigned long)sample.sequence, (unsigned long)sample.time_ms,
+        (unsigned long)(valid ? tick_ms - sample.time_ms : 0U),
+        valid ? 1U : 0U, valid ? (unsigned)sample.saturated_axes : 0U,
+        (unsigned)status.address, (unsigned)status.chip_id, (unsigned)status.state,
+        (unsigned)status.error, (unsigned long)status.errors, (unsigned long)g_usb_imu_drop_count,
+        motion);
+    if (!SendTelemetry(line, length, capacity)) {
+        ++g_usb_imu_drop_count;
+    }
+}
+
 void SerialOutput_Poll(void)
 {
     if (g_usb_ready == 0U) return;
     tud_task_ext(0U, false);
     g_usb_mounted = tud_mounted() ? 1U : 0U;
     g_usb_connected = tud_cdc_connected() ? 1U : 0U;
+    if (g_usb_connected == 0U) {
+        imu_streaming = false;
+    }
     ReceiveCommands();
     const uint32_t now = Platform_TimeUs();
     if ((uint32_t)(now - last_tx_us) < TELEMETRY_PERIOD_US) return;
@@ -171,15 +236,15 @@ void SerialOutput_Poll(void)
         g_bmp388_rate_valid != 0U ? g_bmp388_sample_rate_hz : 0.0,
         (unsigned long)g_usb_drop_count, (unsigned long)g_bmp388_error_count,
         (unsigned long)g_bmp388_event_overrun_count, (unsigned long)g_usb_zero_count);
-    if (length <= 0 || (size_t)length >= sizeof(line) ||
-        tud_cdc_write_available() < (uint32_t)length) {
+    if (!SendTelemetry(line, length, sizeof line)) {
         ++g_usb_drop_count;
+        if (imu_streaming) {
+            ++g_usb_imu_drop_count;
+        }
         return;
     }
-    if (tud_cdc_write(line, (uint32_t)length) != (uint32_t)length) {
-        ++g_usb_drop_count;
-        return;
-    }
-    (void)tud_cdc_write_flush();
     ++g_usb_frame_count;
+    if (imu_streaming) {
+        SendBmi160(line, sizeof line);
+    }
 }

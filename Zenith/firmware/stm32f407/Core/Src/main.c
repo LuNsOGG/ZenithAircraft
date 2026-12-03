@@ -18,6 +18,8 @@
 
 #include "main.h"
 #include "application.h"
+#include "bmi160.h"
+#include "i2c1.h"
 #include "sd_export.h"
 #include "sd_logger.h"
 #include "serial_output.h"
@@ -446,8 +448,10 @@ int main(void)
     Platform_ClockInit();
     Platform_TimerInit();
     Platform_SPI_Init();
+    I2c1_Init();
     Platform_DataReadyInit();
     Application_Init(Platform_SPI_Read, Platform_SPI_Write, g_tim2_irq_count);
+    Bmi160_Init(g_tim2_irq_count);
     g_platform_ready = 1U;
     __asm volatile ("cpsie i" ::: "memory");
     SerialOutput_Init();
@@ -459,6 +463,13 @@ int main(void)
          */
         ++g_main_wake_count;
         ServiceRealtime(g_tim2_irq_count);
+        /* A successful poll publishes exactly one I2C burst. Share TIM5
+         * with the BMP388 log, using the time just before that read. */
+        const uint32_t imu_time_us = Platform_TimeUs();
+        if (Bmi160_Poll(g_tim2_irq_count)) {
+            const bmi160_sample_t sample = g_bmi160_sample;
+            SdLogger_ImuSample(imu_time_us, &sample);
+        }
         SdLogger_Poll();
         SdExport_Poll();
     }

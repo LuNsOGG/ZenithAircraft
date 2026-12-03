@@ -16,7 +16,7 @@ La compilación genera `build/Debug/zenith_aircraft.elf`, `.hex`, `.bin` y `.map
 
 ## Registro autónomo en microSD
 
-El registrador guarda presión, temperatura y ambas alturas filtradas desde el arranque por SDIO, junto con los eventos del cero y los contadores de pérdida. La [guía del registrador](sd/README.md) incluye el cableado, los contratos CSV v1 y v2, la descarga por USB-C, la compilación y las pruebas de banco. Los ejemplos para SIL SixPack están disponibles en [v1](sd/sixpack_log_v1.csv) y [v2](sd/sixpack_log_v2.csv).
+El registrador guarda presión, temperatura y ambas alturas filtradas del BMP388 junto con la aceleración y la velocidad angular del BMI160 en un CSV por sesión. La [guía del registrador](sd/README.md) incluye el contrato CSV v3, las versiones anteriores, la descarga por USB-C y el procedimiento de banco. El [ejemplo v3 para SIL SixPack](sd/sixpack_log_v3.csv) incluye filas de los dos sensores.
 
 ## Estructura y alcance actual
 
@@ -36,7 +36,7 @@ La plataforma está concentrada en `main.c` y `main.h`, conservando la organizac
 - TIM2 y TIM5 se congelan cuando el procesador se detiene en depuración; se mantiene el acceso de depuración durante el sueño normal de `WFI`. El BMP388 externo sigue midiendo durante esas pausas.
 - Un HardFault detiene la prueba con un código observable. Es un diagnóstico mínimo, sin captura de contexto ni recuperación automática.
 
-BMI160 y registro SD permanecen como archivos vacíos. La aplicación actual es una prueba secuencial de adquisición, dos alturas y USB CDC con estados de arranque, espera de reset, ejecución y reintento, sin tareas ni colas RTOS. FreeRTOS, UART e integración con SixPack siguen pendientes; las vistas RTOS de la extensión no implican que su kernel esté en el firmware.
+El BMI160 se adquiere por I²C1 y comparte el registrador SDIO con el BMP388. El bucle principal atiende ambos sensores, las dos alturas, el USB CDC y el registro sin RTOS. La integración UART y la importación del CSV en SIL SixPack siguen pendientes.
 
 La ventana se encuentra en [../../tools/altitude_monitor/](../../tools/altitude_monitor/README.md). Ejecutar `Iniciar_monitor.cmd` o `python monitor.py --auto-connect` desde esa carpeta. En la prueba real, la placa enumeró como COM11. Relojes, dependencias, alimentación, copia de respaldo y resultados de la carga autorizada se detallan en [usb/README.md](usb/README.md).
 
@@ -188,7 +188,7 @@ Las variables originales de identificación se conservan para consultas de salud
 
 Se mantienen los códigos anteriores de `g_bmp388_last_result` y se añaden: **8** calibración inválida; **9** lectura de configuración distinta de lo solicitado; **10** no hay datos nuevos; **11** compensación fuera de rango/no finita; **12** ausencia de tramas durante 100 ms. El valor normal al completar una muestra es **1**. Durante la espera inicial tras reset puede mostrarse transitoriamente **6**.
 
-Sin FIFO y sin un contador de conversiones del sensor, los diagnósticos permiten detectar algunas pérdidas/acumulaciones, pero no demostrar pérdida cero. La altura añadida después de esta adquisición se describe abajo. La salida USB CDC ya está implementada; SD, UART, BMI160 y FreeRTOS siguen pendientes.
+Sin FIFO y sin un contador de conversiones del sensor, los diagnósticos permiten detectar algunas pérdidas/acumulaciones, pero no demostrar pérdida cero. La altura añadida después de esta adquisición se describe abajo. La salida USB CDC y el registro SDIO reutilizan esta adquisición.
 
 ## Alturas barométricas relativa y estimada (cargadas y observadas por USB)
 

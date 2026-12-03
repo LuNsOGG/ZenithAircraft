@@ -1,4 +1,4 @@
-"""Run ARM acquisition and CSV logger checks on Unicorn with simulated devices.
+"""Run ARM sensor and CSV logger checks on Unicorn with simulated devices.
 
 Requires Python and unicorn==2.1.4. Dependencies may be installed ONLY in
 build/checks/python_deps with pip --target; this script never installs packages,
@@ -111,8 +111,9 @@ def run_checks(name, sources, minimum):
 
 acquisition_ok = run_checks("checks", ["tests/check_bmp388.c", "Core/Src/bmp388.c",
                                        "Core/Src/application.c", "Core/Src/barometric_altitude.c"], 183)
+imu_ok = run_checks("bmi160_checks", ["tests/check_bmi160.c", "Core/Src/bmi160.c"], 30)
 logger_ok = run_checks("sd_logger_checks", ["tests/check_sd_logger.c", "Core/Src/sd_logger.c",
                                            "ThirdParty/fatfs/ff.c", "Core/Src/sysmem.c",
                                            "Core/Src/syscall.c"], 30)
-if not acquisition_ok or not logger_ok:
+if not acquisition_ok or not imu_ok or not logger_ok:
     raise SystemExit(1)

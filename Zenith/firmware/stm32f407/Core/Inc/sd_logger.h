@@ -1,6 +1,7 @@
 #ifndef ZENITH_SD_LOGGER_H
 #define ZENITH_SD_LOGGER_H
 
+#include "bmi160.h"
 #include "bmp388.h"
 #include <stdbool.h>
 
@@ -23,6 +24,7 @@ typedef struct {
 /* Foreground only. Enqueue functions can run during an SD wait. */
 uint32_t SdLogger_Sample(uint32_t time_us, const bmp388_sample_t *sample,
                          bmp388_result_t result, uint32_t flags, sd_log_altitudes_t altitudes);
+void SdLogger_ImuSample(uint32_t time_us, const bmi160_sample_t *sample);
 void SdLogger_ReferenceSet(uint32_t time_us, uint32_t sequence, double pressure_pa);
 void SdLogger_ReferenceClear(uint32_t time_us);
 void SdLogger_Poll(void);
@@ -33,6 +35,7 @@ extern volatile uint32_t g_sd_logger_fs_result; /* FatFs FRESULT. */
 extern volatile uint32_t g_sd_logger_session_number;
 extern volatile uint32_t g_sd_logger_queue_high_water;
 extern volatile uint32_t g_sd_logger_sample_drops;
+extern volatile uint32_t g_sd_logger_imu_sample_drops;
 extern volatile uint32_t g_sd_logger_event_drops;
 extern volatile uint32_t g_sd_logger_rows_written;
 extern volatile uint32_t g_sd_logger_rows_synced;

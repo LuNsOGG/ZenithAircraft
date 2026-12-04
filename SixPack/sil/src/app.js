@@ -17,6 +17,7 @@
   const dynamicSpeed = document.getElementById("dynamic-speed");
   const sourceLabel = document.getElementById("source-label");
   const topbarSource = document.getElementById("topbar-source");
+  const topbarRate = document.getElementById("topbar-rate");
   const presentationToggle = document.getElementById("presentation-toggle");
   const presentationPause = document.getElementById("presentation-pause");
   const fullscreenButton = document.getElementById("fullscreen-button");
@@ -63,17 +64,34 @@
   const dynamic = { ...playback.read(), name: dynamicProfile.value, notice: "Listo para iniciar" };
   let presentation = false;
   let presentationScroll = 0;
+  const usbUi = Object.fromEntries(Object.entries({
+    silButton: "mode-sil", usbButton: "mode-usb", controls: "usb-controls", charts: "usb-charts",
+    connect: "usb-connect", disconnect: "usb-disconnect", connection: "usb-connection",
+    altitude: "usb-altitude-mode", barometer: "usb-bmp-status", imu: "usb-imu-status"
+  }).map(([key, id]) => [key, document.getElementById(id)]));
+  const silSections = ["sil-controls", "sil-verification", "sil-log"].map(id => document.getElementById(id));
+  const usbNotes = ["usb-asi-note", "usb-hi-note"].map(id => document.getElementById(id));
+  const usbTelemetry = window.SixPackUsbTelemetry.createTelemetry();
+  const usbCharts = window.SixPackUsbCharts.create();
+  const usbAvailable = window.SixPackUsbSerial.isUsbSerialAvailable();
+  let usbDecoder = window.SixPackUsbTelemetry.createDecoder();
+  let usbMode = false;
+  let usbState = "disconnected";
+  const usbSerial = new window.SixPackUsbSerial.UsbSerialSource({ onLine: receiveUsbLine, onDisconnect: loseUsbConnection });
 
   // Esta función es el único punto de entrada de datos para el tablero.
-  // En HIL podrá recibir una instantánea creada a partir del puerto serial.
   function acceptSnapshot(snapshot) {
     const signature = keys.map(key => {
       const field = snapshot.fields[key];
       return `${key}:${field.valid}:${field.value}:${field.reason || field.error}`;
-    }).join("|");
+    }).concat(snapshot.source).join("|");
     targetSnapshot = snapshot;
     if (signature === targetSignature) return;
     targetSignature = signature;
+    if (snapshot.source === "usb") {
+      requestFrame();
+      return;
+    }
     let inputErrors = 0;
     let missingSignals = 0;
     for (const [key, field] of Object.entries(snapshot.fields)) {
@@ -93,6 +111,7 @@
   }
 
   function updateFromManual() {
+    if (usbMode) return;
     const source = dynamic.state === "idle" ? "manual" : "dynamic";
     acceptSnapshot(window.SixPackState.readManual(form, effectiveLoss(), source));
   }
@@ -119,7 +138,7 @@
     const elapsed = previousFrameTime ? Math.min(Math.max(time - previousFrameTime, 0), 100) : 16;
     previousFrameTime = time;
     const responseTime = dynamic.state === "playing" ? 90 : 220;
-    const fraction = snapNextFrame || reducedMotion?.matches || dynamic.state === "paused"
+    const fraction = snapNextFrame || usbMode || reducedMotion?.matches || dynamic.state === "paused"
       ? 1 : 1 - Math.exp(-elapsed / responseTime);
     snapNextFrame = false;
     let moving = false;
@@ -137,7 +156,7 @@
       display[key] = { ...target, value: shownValues[key] };
     }
     shownFields = display;
-    window.SixPackInstruments.renderAll(canvases, display);
+    window.SixPackInstruments.renderAll(canvases, display, targetSnapshot.source);
     if (moving) requestFrame();
     else previousFrameTime = 0;
   }
@@ -194,11 +213,108 @@
     dynamicStart.textContent = dynamic.state === "paused" ? "Continuar" : dynamic.state === "finished" ? "Iniciar de nuevo" : "Iniciar";
     dynamicStart.disabled = dynamic.state === "playing";
     dynamicPause.disabled = dynamic.state !== "playing";
-    sourceLabel.textContent = dynamic.state === "idle" ? "FUENTE: MANUAL" : "FUENTE: SECUENCIA DINÁMICA";
-    topbarSource.textContent = dynamic.state === "idle" ? "ENTRADA MANUAL" : "SECUENCIA DINÁMICA";
-    presentationPause.hidden = !presentation || !["playing", "paused"].includes(dynamic.state);
+    sourceLabel.textContent = usbMode ? "FUENTE: USB CDC" : dynamic.state === "idle" ? "FUENTE: MANUAL" : "FUENTE: SECUENCIA DINÁMICA";
+    topbarSource.textContent = usbMode ? "USB EN VIVO" : dynamic.state === "idle" ? "ENTRADA MANUAL" : "SECUENCIA DINÁMICA";
+    topbarRate.textContent = usbMode ? "CDC · 20 Hz NOMINALES" : "MUESTREO 10 Hz";
+    presentationPause.hidden = !presentation || usbMode || !["playing", "paused"].includes(dynamic.state);
     presentationPause.textContent = dynamic.state === "playing" ? "Pausar" : "Continuar";
     updateScenarioButtons();
+  }
+
+  function updateText(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+  }
+
+  function setUsbState(state, message) {
+    usbState = state;
+    const busy = state === "connecting" || state === "disconnecting";
+    usbUi.connect.disabled = !usbAvailable || busy || state === "connected";
+    usbUi.disconnect.disabled = state !== "connected";
+    usbUi.silButton.disabled = busy;
+    updateText(usbUi.connection, message);
+  }
+
+  function refreshUsb() {
+    const now = window.performance.now();
+    const snapshot = usbTelemetry.read(now, usbUi.altitude.value);
+    acceptSnapshot(snapshot);
+    const { bmp388, bmi160, attitude } = snapshot;
+    updateText(usbUi.barometer, bmp388
+      ? `Estándar ${bmp388.asl_ok ? "válida" : "sin dato"} · Relativa ${bmp388.rel_ok ? "válida" : "sin dato"}`
+      : "Sin trama reciente");
+    updateText(usbUi.imu, bmi160?.ok
+      ? bmi160.sat ? "Saturación de ejes" : attitude?.gyroOnly ? "Actitud por giro" : attitude ? "Actitud disponible" : "Estimando actitud"
+      : bmi160 ? "Muestra inválida" : "Sin trama reciente");
+    const ready = snapshot.fields.altitude.valid && snapshot.fields.pitch.valid;
+    const dataStatus = usbState === "connected" ? (ready ? "TELEMETRÍA EN VIVO" : "TELEMETRÍA INCOMPLETA") : {
+      disconnected: "USB SIN CONEXIÓN", connecting: "CONECTANDO USB", disconnecting: "CERRANDO USB"
+    }[usbState];
+    updateText(status, dataStatus);
+    status.classList.toggle("status-error", !ready);
+    if (!presentation) usbCharts.render(snapshot, now);
+  }
+
+  function receiveUsbLine(line) {
+    if (!usbMode || !["connecting", "connected"].includes(usbState)) return;
+    const frame = usbDecoder.decodeLine(line);
+    if (!frame) return;
+    const now = window.performance.now();
+    usbTelemetry.ingest(frame, now);
+    usbCharts.record(frame.kind, usbTelemetry.read(now, usbUi.altitude.value), now);
+  }
+
+  function loseUsbConnection() {
+    usbTelemetry.reset();
+    setUsbState("disconnected", "Se perdió la conexión. Vuelve a conectar la placa.");
+    if (usbMode) refreshUsb();
+  }
+
+  async function connectUsb() {
+    if (!usbMode || !usbAvailable || usbState !== "disconnected") return;
+    usbTelemetry.reset();
+    usbCharts.reset();
+    usbDecoder = window.SixPackUsbTelemetry.createDecoder();
+    setUsbState("connecting", "Selecciona el puerto de la STM32.");
+    refreshUsb();
+    try {
+      await usbSerial.connect();
+      if (usbState === "connecting") setUsbState("connected", "Puerto CDC conectado");
+    } catch (error) {
+      usbTelemetry.reset();
+      const message = error.name === "NotFoundError" ? "Selección de puerto cancelada."
+        : `No se pudo abrir el puerto. Si está ocupado, cierra el otro monitor. ${error.message}`;
+      setUsbState("disconnected", message);
+    }
+    refreshUsb();
+  }
+
+  async function disconnectUsb() {
+    if (usbState !== "connected") return;
+    setUsbState("disconnecting", "Cerrando el puerto CDC…");
+    usbTelemetry.reset();
+    refreshUsb();
+    try {
+      await usbSerial.disconnect();
+      setUsbState("disconnected", "Sin conexión");
+    } catch (error) {
+      setUsbState("disconnected", `El puerto terminó con un error. ${error.message}`);
+    }
+    refreshUsb();
+  }
+
+  function setMode(useUsb) {
+    if (usbMode === useUsb) return;
+    if (useUsb) pauseDynamic();
+    usbMode = useUsb;
+    usbUi.silButton.setAttribute("aria-pressed", String(!useUsb));
+    usbUi.usbButton.setAttribute("aria-pressed", String(useUsb));
+    usbUi.controls.hidden = usbUi.charts.hidden = !useUsb;
+    for (const section of silSections) section.hidden = useUsb;
+    for (const note of usbNotes) note.hidden = !useUsb;
+    updateDynamicUi();
+    if (useUsb) refreshUsb();
+    else updateFromManual();
+    renderNow(true);
   }
 
   function stopDynamic(notice = "Listo para iniciar") {
@@ -463,6 +579,15 @@
   presentationToggle.addEventListener("click", () => setPresentation(!presentation));
   presentationPause.addEventListener("click", () => dynamic.state === "playing" ? pauseDynamic() : startDynamic());
 
+  usbUi.usbButton.addEventListener("click", () => setMode(true));
+  usbUi.silButton.addEventListener("click", async () => {
+    await disconnectUsb();
+    setMode(false);
+  });
+  usbUi.connect.addEventListener("click", connectUsb);
+  usbUi.disconnect.addEventListener("click", disconnectUsb);
+  usbUi.altitude.addEventListener("change", refreshUsb);
+
   for (const button of scenarioButtons) button.addEventListener("click", () => applyScenario(button.dataset.scenario));
   dynamicProfile.addEventListener("change", () => stopDynamic("Listo para iniciar"));
   dynamicProgress.addEventListener("input", seekDynamic);
@@ -509,10 +634,12 @@
   window.addEventListener("resize", requestFrame);
   updateSignalButtons();
   updateDynamicUi();
+  setUsbState("disconnected", usbAvailable ? "Sin conexión" : "Abre el panel en Chrome o Edge de escritorio desde localhost para usar USB.");
   loadTests();
   updateFromManual();
   window.setInterval(() => {
-    if (dynamic.state === "playing") tickDynamic();
+    if (usbMode) refreshUsb();
+    else if (dynamic.state === "playing") tickDynamic();
     else updateFromManual();
   }, 100);
 })();

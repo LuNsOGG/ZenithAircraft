@@ -80,6 +80,17 @@ body::before {
 .instrument-code { color: #e5e0d4; border: 1px solid #8a8c87; background: #52585a; padding: 3px 5px; border-radius: 3px; letter-spacing: .05em; }
 .gauge { display: block; width: min(100%, 335px); height: auto; aspect-ratio: 1; margin: 0 auto; }
 .board-note { margin: 14px 0; color: #aeb3b1; font-size: 11px; }
+.usb-gauge-note { margin: -9px 10px 12px; color: #dfd0b3; text-align: center; font-size: 11px; }
+.usb-charts { margin-top: 24px; }
+.usb-charts h2 { margin: 0 0 4px; font-size: 20px; font-weight: 650; }
+.usb-charts > p, .usb-controls > p { margin: 0 0 12px; color: #c2c4c0; font-size: 12px; line-height: 1.45; }
+.usb-chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.usb-chart { min-width: 0; padding: 12px 13px 9px; border: 1px solid #546266; border-radius: 9px; background: #252b2e; }
+.usb-chart h3 { margin: 0 0 6px; font-size: 13px; font-weight: 650; }
+.usb-chart h3 span { margin-left: 4px; color: #b8c4c2; font-size: 11px; font-weight: 400; }
+.usb-chart output { display: block; min-height: 18px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.usb-chart output span { display: inline-block; margin-right: 12px; }
+.usb-chart canvas { display: block; width: 100%; height: 125px; }
 
 .control-panel {
   position: sticky;
@@ -95,6 +106,14 @@ body::before {
 .control-head { padding: 20px 22px 17px; border-bottom: 1px solid #60686b; }
 .control-head h2 { font-size: 21px; }
 .control-head > p:last-child { color: #c2c4c0; font-size: 12px; line-height: 1.45; margin: 9px 0 0; }
+.input-mode, .usb-controls { padding: 15px 22px; border-bottom: 1px solid #596164; }
+.input-mode h2, .usb-controls h3 { margin: 0 0 10px; font-size: 14px; font-weight: 650; }
+.usb-controls label { display: block; margin: 15px 0 5px; color: #efefea; font-size: 11px; }
+.usb-controls select { width: 100%; height: 34px; margin-bottom: 10px; padding: 0 8px; color: #f2f0e8; background: #24292b; border: 1px solid #6a7477; border-radius: 5px; font: inherit; font-size: 12px; }
+.usb-controls button:disabled { opacity: .5; cursor: not-allowed; }
+.usb-sensors { margin: 0; font-size: 12px; }
+.usb-sensors div { display: grid; grid-template-columns: 60px 1fr; gap: 8px; padding: 6px 0; }
+.usb-sensors dd { margin: 0; color: #dfd0b3; font-variant-numeric: tabular-nums; }
 .scenario-panel { padding: 15px 22px 13px; border-bottom: 1px solid #596164; }
 .scenario-panel h3 { margin: 0 0 9px; color: #dfd0b3; font-size: 10px; letter-spacing: .13em; }
 .scenario-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
@@ -169,7 +188,7 @@ body::before {
 .check-fail { color: #ffc69e; font-weight: 700; }
 .presentation-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .presentation-actions button { padding: 9px 11px; }
-body.presentation .control-panel, body.presentation .test-log, body.presentation .verification-panel, body.presentation .board-note { display: none; }
+body.presentation .control-panel, body.presentation .test-log, body.presentation .verification-panel, body.presentation .board-note, body.presentation .usb-charts { display: none; }
 body.presentation .app-shell { max-width: none; }
 body.presentation .workspace { grid-template-columns: 1fr; padding-top: 12px; }
 body.presentation .section-heading { margin-bottom: 10px; }
@@ -192,6 +211,7 @@ body.presentation .section-heading .eyebrow { display: none; }
   .control-actions { grid-column: 1 / -1; }
 }
 @media (max-width: 680px) {
+  .usb-chart-grid { grid-template-columns: 1fr; }
   .app-shell { padding-left: 12px; padding-right: 12px; }
   .topbar { flex-wrap: wrap; padding: 10px 0; }
   .presentation-actions { margin-left: auto; }

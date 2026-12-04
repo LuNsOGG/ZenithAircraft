@@ -1,5 +1,6 @@
 #include "bmi160.h"
 #include "i2c1.h"
+#include "main.h"
 
 #include <string.h>
 
@@ -12,12 +13,15 @@ volatile uint32_t test_count, test_failures, test_first_failure;
 } while (0)
 
 static uint32_t tick;
+static uint32_t motion_epoch, consumed_slot;
 static uint32_t command_times[3];
 static uint32_t commands;
 static uint8_t address, id, ready_flags;
 static uint8_t config[4];
 static bool wrong_config;
 static i2c1_result_t fault;
+
+uint32_t Platform_TimeUs(void) { return tick * 1000U + 137U; }
 
 i2c1_result_t I2c1_Write(uint8_t slave, uint8_t reg, uint8_t value)
 {
@@ -56,7 +60,7 @@ i2c1_result_t I2c1_Read(uint8_t slave, uint8_t reg, uint8_t *data, size_t length
         break;
     case 0x1BU:
         CHECK(length == 1U);
-        data[0] = ready_flags;
+        data[0] = (tick - motion_epoch) / 5U == consumed_slot ? 0U : ready_flags;
         break;
     case 0x0CU: {
         /* Gyro (-32768, 16384, -16384), acceleration (8192, -8192, 16384). */
@@ -64,6 +68,7 @@ i2c1_result_t I2c1_Read(uint8_t slave, uint8_t reg, uint8_t *data, size_t length
                                          0x00, 0x20, 0x00, 0xE0, 0x00, 0x40};
         CHECK(length == sizeof sample);
         memcpy(data, sample, sizeof sample);
+        consumed_slot = (tick - motion_epoch) / 5U;
         break;
     }
     default:
@@ -81,6 +86,7 @@ static void Advance(uint32_t milliseconds)
         CHECK(g_bmi160_sample.sequence == previous + (published ? 1U : 0U));
         if (published) {
             CHECK(g_bmi160_sample.valid && g_bmi160_sample.time_ms == tick);
+            CHECK(g_bmi160_sample.time_us == Platform_TimeUs());
         }
     }
 }
@@ -93,6 +99,8 @@ void Test_Done(void)
 void Test_Run(void)
 {
     tick = UINT32_MAX - 45U;
+    motion_epoch = tick;
+    consumed_slot = UINT32_MAX;
     address = 0x69U;
     id = 0xD1U;
     ready_flags = 0xC0U;
@@ -100,7 +108,7 @@ void Test_Run(void)
     Advance(200U);
     CHECK(g_bmi160_status.state == BMI160_RUNNING);
     CHECK(g_bmi160_status.address == 0x69U && g_bmi160_status.chip_id == 0xD1U);
-    CHECK(config[0] == 0x28U && config[1] == 0x05U && config[2] == 0x28U && config[3] == 0x02U);
+    CHECK(config[0] == 0x29U && config[1] == 0x05U && config[2] == 0x29U && config[3] == 0x02U);
     CHECK(command_times[1] - command_times[0] >= 15U);
     CHECK(command_times[2] - command_times[1] >= 8U);
     CHECK(g_bmi160_sample.sequence > 1U && Bmi160_IsFresh(tick));
@@ -111,6 +119,10 @@ void Test_Run(void)
     CHECK(g_bmi160_sample.saturated_axes == (1U << 3));
     CHECK(Bmi160_IsFresh(g_bmi160_sample.time_ms + 99U));
     CHECK(!Bmi160_IsFresh(g_bmi160_sample.time_ms + 100U));
+
+    const uint32_t rate_start = g_bmi160_sample.sequence;
+    Advance(1000U);
+    CHECK(g_bmi160_sample.sequence - rate_start == 200U);
 
     const uint32_t previous_sequence = g_bmi160_sample.sequence;
     ready_flags = 0x80U;

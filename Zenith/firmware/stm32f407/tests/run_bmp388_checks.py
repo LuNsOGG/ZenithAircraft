@@ -61,8 +61,7 @@ noisy_std = ((D(601) * 4 - D(4) / D(601)) / D(600)).sqrt()
     ",\n".join(altitude_vectors) + "\n};\n" +
     f"static const double noisy_mean = {float(noisy_mean):.17g};\n" +
     f"static const double noisy_std = {float(noisy_std):.17g};\n", encoding="ascii")
-linker = OUT / "checks.ld"
-linker.write_text("""ENTRY(Test_Run)
+linker_template = """ENTRY(Test_Run)
 MEMORY { FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 1M
          RAM (rwx) : ORIGIN = 0x20000000, LENGTH = 128K }
 SECTIONS {
@@ -74,10 +73,12 @@ SECTIONS {
  _estack = ORIGIN(RAM) + LENGTH(RAM);
  _Min_Stack_Size = 4K;
 }
-""", encoding="ascii")
+"""
 
 
-def run_checks(name, sources, minimum):
+def run_checks(name, sources, minimum, ram_kib=128):
+    linker = OUT / f"{name}.ld"
+    linker.write_text(linker_template.replace("LENGTH = 128K", f"LENGTH = {ram_kib}K"), encoding="ascii")
     elf = OUT / f"{name}.elf"
     subprocess.run([str(tools / "arm-none-eabi-gcc.exe"), "-mcpu=cortex-m3", "-mthumb", "-mfloat-abi=soft",
         "-std=gnu11", "-O0", "-g3", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections",
@@ -90,7 +91,7 @@ def run_checks(name, sources, minimum):
 
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     uc.mem_map(0x08000000, 0x100000)
-    uc.mem_map(0x20000000, 0x20000)
+    uc.mem_map(0x20000000, ram_kib * 1024)
     data = elf.read_bytes()
     assert data[:5] == b"\x7fELF\x01", "Expected ELF32"
     phoff = struct.unpack_from("<I", data, 28)[0]
@@ -99,7 +100,7 @@ def run_checks(name, sources, minimum):
         kind, offset, vaddr, _, filesz, _, _, _ = struct.unpack_from("<8I", data, phoff + i * phentsize)
         if kind == 1 and filesz:
             uc.mem_write(vaddr, data[offset:offset + filesz])
-    uc.reg_write(UC_ARM_REG_SP, 0x20020000)
+    uc.reg_write(UC_ARM_REG_SP, 0x20000000 + ram_kib * 1024)
     uc.reg_write(UC_ARM_REG_LR, symbols["Test_Done"] | 1)
     uc.emu_start(symbols["Test_Run"] | 1, symbols["Test_Done"], count=150000000)
     assert uc.reg_read(UC_ARM_REG_PC) == symbols["Test_Done"], f"{name}: instruction limit reached"
@@ -112,8 +113,9 @@ def run_checks(name, sources, minimum):
 acquisition_ok = run_checks("checks", ["tests/check_bmp388.c", "Core/Src/bmp388.c",
                                        "Core/Src/application.c", "Core/Src/barometric_altitude.c"], 183)
 imu_ok = run_checks("bmi160_checks", ["tests/check_bmi160.c", "Core/Src/bmi160.c"], 30)
+# The logger harness also holds the mock card and an exported CSV in emulated RAM.
 logger_ok = run_checks("sd_logger_checks", ["tests/check_sd_logger.c", "Core/Src/sd_logger.c",
                                            "ThirdParty/fatfs/ff.c", "Core/Src/sysmem.c",
-                                           "Core/Src/syscall.c"], 30)
+                                           "Core/Src/syscall.c"], 30, ram_kib=256)
 if not acquisition_ok or not imu_ok or not logger_ok:
     raise SystemExit(1)

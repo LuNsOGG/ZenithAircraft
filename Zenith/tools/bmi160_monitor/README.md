@@ -68,11 +68,12 @@ tramas USB disponibles a 20 Hz nominales.
 
 I²C1 usa 80 kHz nominales, por la errata de START repetido de ST en modo
 estándar. Usa pull-ups externos a 3,3 V y verifica la entrada de alimentación
-de tu revisión del módulo. El sensor se configura a 100 Hz con rangos ±4 g y
-±500 °/s. El firmware consulta ambos bits de dato nuevo cada 20 ms nominales
-y lee juntos los seis ejes. La consulta se ejecuta entre operaciones de SD.
-Una pausa larga de almacenamiento puede reducir la tasa de adquisición de la
-IMU. El muestreo consulta los registros de salida, sin FIFO.
+de tu revisión del módulo. Para el CSV v4, el sensor se configura a 200 Hz con
+rangos ±4 g y ±500 °/s. El firmware consulta ambos bits de dato nuevo cada
+2 ms nominales y lee los seis ejes en el mismo sondeo cuando están listos.
+La adquisición se atiende también durante las esperas cooperativas de SD.
+La cadencia real de esta configuración queda pendiente de medir en banco.
+El muestreo usa los registros de salida sin FIFO.
 
 En el Watch de VS Code agrega `g_bmi160_status` y `g_bmi160_sample`.
 En operación normal, `chip_id` es `0xD1`, `address` es `0x68` o `0x69`,

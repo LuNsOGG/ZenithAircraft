@@ -431,6 +431,11 @@ static void ServiceRealtime(uint32_t tick)
 {
     service_tick = tick;
     Application_Poll(tick);
+    if (Bmi160_Poll(g_tim2_irq_count)) {
+        const bmi160_sample_t sample = g_bmi160_sample;
+        SdLogger_ImuSample(&sample);
+    }
+    SdLogger_Capture(Bmi160_IsFresh(g_tim2_irq_count));
     SerialOutput_Poll();
 }
 
@@ -463,13 +468,6 @@ int main(void)
          */
         ++g_main_wake_count;
         ServiceRealtime(g_tim2_irq_count);
-        /* A successful poll publishes exactly one I2C burst. Share TIM5
-         * with the BMP388 log, using the time just before that read. */
-        const uint32_t imu_time_us = Platform_TimeUs();
-        if (Bmi160_Poll(g_tim2_irq_count)) {
-            const bmi160_sample_t sample = g_bmi160_sample;
-            SdLogger_ImuSample(imu_time_us, &sample);
-        }
         SdLogger_Poll();
         SdExport_Poll();
     }

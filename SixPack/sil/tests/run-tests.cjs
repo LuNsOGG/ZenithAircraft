@@ -45,7 +45,7 @@ function harness(options = {}) {
     appendChild(child) { this.children.push(child); return child; }
     remove() {}
     focus() {}
-    getBoundingClientRect() { return { width: 300 }; }
+    getBoundingClientRect() { return { width: 300, height: 125 }; }
     getContext() { return canvasContext; }
   }
   function parseElement(attributes) {
@@ -114,7 +114,17 @@ function harness(options = {}) {
     if (script.endsWith("app.js")) {
       const instruments = context.window.SixPackInstruments;
       const original = instruments.renderAll;
-      instruments.renderAll = (canvases, fields) => { drawn = fields; original(canvases, fields); };
+      instruments.renderAll = (canvases, fields, source) => { drawn = fields; original(canvases, fields, source); };
+      if (options.usb) {
+        context.window.SixPackUsbSerial = {
+          isUsbSerialAvailable: () => true,
+          UsbSerialSource: class {
+            constructor(handlers) { Object.assign(options.usb, handlers); }
+            async connect() { options.usb.opened = true; }
+            async disconnect() { options.usb.opened = false; }
+          }
+        };
+      }
     }
     vm.runInContext(fs.readFileSync(path.join(root, script), "utf8"), context, { filename: script });
   }
@@ -226,6 +236,53 @@ async function run() {
     assert.equal(h.ids["log-rows"].children.length, 1); assert.ok(h.csv.includes("Edición manual"));
     const broken = harness({ storage: [["sixpack-sil-tests-v1", "registro dañado"]] });
     await broken.ids["record-button"].click(); assert.equal(broken.storage.get("sixpack-sil-tests-v1"), "registro dañado");
+  });
+  await check("USB dibuja ambos sensores, caduca las lecturas y conserva el SIL", async () => {
+    const usb = {};
+    const h = harness({ usb });
+    await h.ids["dynamic-start"].click();
+    h.advance(1700);
+    await h.ids["mode-usb"].click();
+    assert.equal(h.ids["dynamic-status"].textContent, "En pausa");
+    assert.equal(h.ids["usb-charts"].hidden, false);
+    assert.equal(h.ids["sil-controls"].hidden, true);
+    assert.equal(h.drawn.airspeed.valid, false);
+    await h.ids["usb-connect"].click();
+    assert.equal(usb.opened, true);
+    const baro = { v: 1, seq: 118, ms: 584236, p: 84167.64, t: 24.93, rel: -0.034, asl: 1537.344,
+      rel_ok: 1, asl_ok: 1, state: 3, elapsed: 3004, ref: 84162.31, n: 589, std: 4.74,
+      hz: 191.5, drops: 0, err: 0, overruns: 28, zero: 0 };
+    const imu = { imu: 1, seq: 117308, ms: 584183, age_ms: 6, ok: 1, sat: 0, addr: 105, id: 209,
+      state: 2, err: 0, errors: 0, drops: 0, a_mm_s2: [-49, -348, 9683], g_mdps: [-412, 259, 336] };
+    for (let i = 0; i <= 10; i++) {
+      usb.onLine(JSON.stringify({ ...baro, seq: baro.seq + i, ms: baro.ms + i * 50, asl: baro.asl + i * .05 }));
+      usb.onLine(JSON.stringify({ ...imu, seq: imu.seq + i * 10, ms: imu.ms + i * 50 }));
+      h.advance(50);
+    }
+    assert.equal(h.ids["system-status"].textContent, "TELEMETRÍA EN VIVO");
+    assert.equal(h.drawn.airspeed.valid, false);
+    for (const key of ["altitude", "verticalSpeed", "heading", "pitch", "roll", "turnRate", "slip"]) {
+      assert.equal(h.drawn[key].valid, true, key);
+    }
+    assert.ok(h.drawn.altitude.value > 5000);
+    assert.match(h.ids["gauge-hi"].getAttribute("aria-label"), /guiñada relativa/);
+    assert.equal(h.ids["usb-accel-values"].children[2].textContent, "Z 9.7");
+
+    h.ids["usb-altitude-mode"].value = "rel";
+    await h.ids["usb-altitude-mode"].dispatch("change");
+    h.flush();
+    assert.ok(Math.abs(h.drawn.altitude.value) < 1);
+    assert.ok(h.drawn.verticalSpeed.value > 190);
+    h.advance(501);
+    assert.equal(h.drawn.altitude.valid, false);
+    assert.equal(h.drawn.pitch.valid, false);
+    assert.equal(h.ids["usb-accel-values"].children[2].textContent, "Z —");
+    await h.ids["mode-sil"].click();
+    h.flush();
+    assert.equal(usb.opened, false);
+    assert.equal(h.ids["sil-controls"].hidden, false);
+    assert.equal(h.ids["topbar-source"].textContent, "SECUENCIA DINÁMICA");
+    assert.equal(h.drawn.airspeed.valid, true);
   });
   return { passed: passed.length, tests: passed };
 }

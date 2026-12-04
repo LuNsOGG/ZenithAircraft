@@ -11,6 +11,9 @@
   <script defer src="src/playback.js"></script>
   <script defer src="src/instruments.js"></script>
   <script defer src="src/verification.js"></script>
+  <script defer src="src/usb-telemetry.js"></script>
+  <script defer src="src/usb-serial.js"></script>
+  <script defer src="src/usb-charts.js"></script>
   <script defer src="src/app.js"></script>
 </head>
 <body>
@@ -25,7 +28,7 @@
         <span class="live-dot" aria-hidden="true"></span>
         <span id="topbar-source">ENTRADA MANUAL</span>
         <span class="meta-separator">/</span>
-        <span>MUESTREO 10 Hz</span>
+        <span id="topbar-rate">MUESTREO 10 Hz</span>
       </div>
       <div class="presentation-actions">
         <button id="presentation-toggle" type="button" aria-pressed="false">Presentación</button>
@@ -48,6 +51,7 @@
           <article class="instrument-card" aria-label="Indicador de velocidad aérea">
             <div class="card-heading"><span class="instrument-code">ASI</span><span>VELOCIDAD AÉREA</span></div>
             <canvas id="gauge-asi" class="gauge" width="300" height="300" role="img" aria-label="Indicador de velocidad aérea"></canvas>
+            <p class="usb-gauge-note" id="usb-asi-note" hidden>ASPD-4525 pendiente</p>
           </article>
           <article class="instrument-card" aria-label="Horizonte artificial">
             <div class="card-heading"><span class="instrument-code">AI</span><span>HORIZONTE ARTIFICIAL</span></div>
@@ -64,19 +68,56 @@
           <article class="instrument-card" aria-label="Indicador de rumbo">
             <div class="card-heading"><span class="instrument-code">HI</span><span>INDICADOR DE RUMBO</span></div>
             <canvas id="gauge-hi" class="gauge" width="300" height="300" role="img" aria-label="Indicador de rumbo"></canvas>
+            <p class="usb-gauge-note" id="usb-hi-note" hidden>Guiñada relativa · Con deriva</p>
           </article>
           <article class="instrument-card" aria-label="Indicador de velocidad vertical">
             <div class="card-heading"><span class="instrument-code">VSI</span><span>VELOCIDAD VERTICAL</span></div>
             <canvas id="gauge-vsi" class="gauge" width="300" height="300" role="img" aria-label="Indicador de velocidad vertical"></canvas>
           </article>
         </div>
+        <section class="usb-charts" id="usb-charts" aria-labelledby="usb-charts-title" hidden>
+          <h2 id="usb-charts-title">Señales USB</h2>
+          <p>Últimos 30 s de recepción. Los huecos indican falta de datos válidos.</p>
+          <div class="usb-chart-grid">
+            <article class="usb-chart"><h3>Alturas BMP388 <span>m</span></h3><output id="usb-altitude-values">—</output><canvas id="usb-altitude-chart" role="img" aria-label="Gráfica de altura relativa y altitud barométrica estimada"></canvas></article>
+            <article class="usb-chart"><h3>Velocidad vertical <span>ft/min</span></h3><output id="usb-vsi-values">—</output><canvas id="usb-vsi-chart" role="img" aria-label="Gráfica de velocidad vertical barométrica"></canvas></article>
+            <article class="usb-chart"><h3>Aceleración BMI160 <span>m/s²</span></h3><output id="usb-accel-values">—</output><canvas id="usb-accel-chart" role="img" aria-label="Gráfica de aceleración en los ejes X, Y y Z del sensor"></canvas></article>
+            <article class="usb-chart"><h3>Giro BMI160 <span>°/s</span></h3><output id="usb-gyro-values">—</output><canvas id="usb-gyro-chart" role="img" aria-label="Gráfica de giro en torno a los ejes X, Y y Z del sensor"></canvas></article>
+          </div>
+        </section>
         <p class="board-note">Prototipo académico. Las escalas gráficas son preliminares.</p>
       </section>
 
       <aside class="control-panel" aria-labelledby="controls-title">
+        <div class="input-mode">
+          <h2 id="controls-title">Fuente de datos</h2>
+          <div class="scenario-buttons" role="group" aria-label="Fuente de datos">
+            <button id="mode-sil" type="button" aria-pressed="true">Simulador</button>
+            <button id="mode-usb" type="button" aria-pressed="false">USB en vivo</button>
+          </div>
+        </div>
+        <section class="usb-controls" id="usb-controls" aria-labelledby="usb-title" hidden>
+          <h3 id="usb-title">STM32 · USB CDC</h3>
+          <p id="usb-connection" role="status" aria-live="polite">Sin conexión</p>
+          <div class="scenario-buttons">
+            <button id="usb-connect" type="button">Conectar</button>
+            <button id="usb-disconnect" type="button" disabled>Desconectar</button>
+          </div>
+          <label for="usb-altitude-mode">Referencia del altímetro</label>
+          <select id="usb-altitude-mode">
+            <option value="asl">Barométrica estándar</option>
+            <option value="rel">Relativa al cero de la placa</option>
+          </select>
+          <p>Enciende la placa y selecciona su puerto CDC. Mantén el avión quieto para iniciar la estimación de actitud.</p>
+          <dl class="usb-sensors">
+            <div><dt>BMP388</dt><dd id="usb-bmp-status">—</dd></div>
+            <div><dt>BMI160</dt><dd id="usb-imu-status">—</dd></div>
+          </dl>
+        </section>
+        <div id="sil-controls">
         <div class="control-head">
           <p class="eyebrow">SIMULACIÓN EN SOFTWARE</p>
-          <h2 id="controls-title">Condición de vuelo</h2>
+          <h2>Condición de vuelo</h2>
           <p>Modifica los valores para comprobar la respuesta de los seis instrumentos.</p>
         </div>
         <div class="scenario-panel" aria-labelledby="scenarios-title">
@@ -139,13 +180,14 @@
             <button id="reset-button" type="reset">Restablecer valores</button>
           </div>
         </form>
+        </div>
         <div class="control-foot">
           <span class="live-dot" aria-hidden="true"></span>
           <span id="source-label">FUENTE: MANUAL</span>
         </div>
       </aside>
     </main>
-    <section class="verification-panel" aria-labelledby="verification-title">
+    <section class="verification-panel" id="sil-verification" aria-labelledby="verification-title">
       <div class="log-heading">
         <div><p class="eyebrow">COMPROBACIONES AUTOMÁTICAS</p><h2 id="verification-title">Resultados esperados</h2></div>
         <div class="log-actions"><button id="verify-button" type="button">Ejecutar comprobaciones</button></div>
@@ -154,7 +196,7 @@
       <div class="log-table-wrap"><table><thead><tr><th scope="col">Caso</th><th scope="col">Esperado</th><th scope="col">Obtenido</th><th scope="col">Resultado</th></tr></thead><tbody id="verification-rows"></tbody></table></div>
       <p id="verification-status" role="status" aria-live="polite">Aún no se han ejecutado comprobaciones.</p>
     </section>
-    <section class="test-log" aria-labelledby="log-title">
+    <section class="test-log" id="sil-log" aria-labelledby="log-title">
       <div class="log-heading">
         <div><p class="eyebrow">EVIDENCIA DEL SIL</p><h2 id="log-title">Registro de pruebas</h2></div>
         <div class="log-actions"><button id="record-button" type="button">Registrar prueba</button><button id="export-button" type="button">Exportar CSV</button></div>

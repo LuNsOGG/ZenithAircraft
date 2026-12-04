@@ -93,7 +93,7 @@ window.SixPackInstruments = (() => {
     circle(ctx, 150, 150, 3, color);
   }
 
-  function readout(ctx, value, unit, y = 232, secondary = "") {
+  function readout(ctx, value, unit, y = 232) {
     ctx.fillStyle = "#191d1f";
     ctx.strokeStyle = "#6e7779";
     ctx.lineWidth = 1;
@@ -103,7 +103,6 @@ window.SixPackInstruments = (() => {
     ctx.stroke();
     text(ctx, value, 134, y + 1, 19, C.readout, 750);
     text(ctx, unit, 197, y + 1, 10, C.muted, 700);
-    if (secondary) text(ctx, secondary, 150, y + 29, 9, C.muted, 600);
   }
 
   function unavailable(ctx, signalLost = false) {
@@ -131,22 +130,26 @@ window.SixPackInstruments = (() => {
   }
 
   function drawAI(ctx, pitch, roll) {
-    face(ctx, "ATTITUDE");
+    face(ctx, "");
+    const fieldRadius = 106;
+    const bankRotation = -roll * Math.PI / 180;
     ctx.save();
     ctx.beginPath();
-    ctx.arc(150, 150, 113, 0, TAU);
+    ctx.arc(150, 150, fieldRadius, 0, TAU);
     ctx.clip();
     ctx.translate(150, 150);
-    ctx.rotate(-roll * Math.PI / 180);
+    ctx.rotate(bankRotation);
     const horizon = pitch * 3;
+    const edge = Math.max(-fieldRadius, Math.min(fieldRadius, horizon));
     ctx.fillStyle = "#456f89";
-    ctx.fillRect(-230, -230, 460, 230 + horizon);
+    ctx.fillRect(-fieldRadius, -fieldRadius, 2 * fieldRadius, edge + fieldRadius);
     ctx.fillStyle = "#80654e";
-    ctx.fillRect(-230, horizon, 460, 230);
-    line(ctx, -230, horizon, 230, horizon, "#e6e4d7", 3);
+    ctx.fillRect(-fieldRadius, edge, 2 * fieldRadius, fieldRadius - edge);
+    line(ctx, -fieldRadius, horizon, fieldRadius, horizon, "#f0eee2", 3);
     for (const degrees of [-30, -20, -10, 10, 20, 30]) {
       const y = horizon + degrees * 3;
       const length = degrees % 20 === 0 ? 35 : 23;
+      ctx.setLineDash(degrees > 0 ? [6, 4] : []);
       line(ctx, -length, y, length, y, "#ecf1ed", 1.5);
       if (degrees % 20 === 0) {
         text(ctx, Math.abs(degrees), -49, y, 10);
@@ -154,18 +157,21 @@ window.SixPackInstruments = (() => {
       }
     }
     ctx.restore();
-    circle(ctx, 150, 150, 113, null, "#a5aaa7", 3);
+    circle(ctx, 150, 150, fieldRadius, null, "#a5aaa7", 2);
+
+    // La escala acompaña al horizonte en alabeo. El índice superior pertenece al bisel.
     for (const deg of [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60]) {
-      const angle = (-90 + deg) * Math.PI / 180;
-      const major = deg === 0 || Math.abs(deg) === 30 || Math.abs(deg) === 60;
-      tick(ctx, angle, major ? 113 : 117, 123,
-        deg === 0 ? C.amber : C.ink, major ? 2.5 : 1.5);
+      const angle = (-90 + deg) * Math.PI / 180 + bankRotation;
+      const labeled = Math.abs(deg) === 30 || Math.abs(deg) === 60;
+      const major = labeled || deg === 0;
+      tick(ctx, angle, major ? 119 : 121, 126, C.ink, major ? 2.5 : 1.5);
+      if (labeled) at(ctx, angle, 113, Math.abs(deg), 9);
     }
-    // Referencia superior y símbolo fijo: no giran ni se desplazan con el horizonte.
     ctx.fillStyle = C.amber;
     ctx.beginPath();
-    ctx.moveTo(150, 40); ctx.lineTo(144, 29); ctx.lineTo(156, 29);
+    ctx.moveTo(150, 26); ctx.lineTo(144, 16); ctx.lineTo(156, 16);
     ctx.closePath(); ctx.fill();
+
     line(ctx, 79, 150, 125, 150, C.amber, 5);
     line(ctx, 125, 150, 139, 159, C.amber, 5);
     line(ctx, 161, 159, 175, 150, C.amber, 5);
@@ -175,8 +181,19 @@ window.SixPackInstruments = (() => {
     ctx.lineTo(138, 160);
     ctx.lineTo(162, 160);
     ctx.closePath(); ctx.fill();
-    readout(ctx, `${pitch >= 0 ? "+" : ""}${pitch.toFixed(0)}°`, "PITCH", 233,
-      `ROLL ${roll >= 0 ? "+" : ""}${roll.toFixed(0)}°`);
+
+    ctx.fillStyle = "#191d1f";
+    ctx.strokeStyle = "#6e7779";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(90, 213, 120, 37, 5);
+    ctx.fill(); ctx.stroke();
+    line(ctx, 150, 219, 150, 244, "#556064", 1);
+    text(ctx, "CABECEO", 120, 222, 8, C.muted, 750);
+    text(ctx, "ALABEO", 180, 222, 8, C.muted, 750);
+    const signedDegrees = degrees => `${Math.round(degrees) > 0 ? "+" : ""}${Math.round(degrees)}°`;
+    text(ctx, signedDegrees(pitch), 120, 237, 17, C.readout, 750);
+    text(ctx, signedDegrees(roll), 180, 237, 17, C.readout, 750);
   }
 
   function drawALT(ctx, altitude) {
@@ -206,7 +223,7 @@ window.SixPackInstruments = (() => {
     }
     ctx.save();
     ctx.translate(150, 135);
-    ctx.rotate(rate / 6 * 28 * Math.PI / 180);
+    ctx.rotate(Math.max(-6, Math.min(6, rate)) / 6 * 28 * Math.PI / 180);
     ctx.scale(.86, .80);
     ctx.fillStyle = C.ink;
     ctx.beginPath();
@@ -225,15 +242,15 @@ window.SixPackInstruments = (() => {
     readout(ctx, `${rate >= 0 ? "+" : ""}${rate.toFixed(1)}`, "°/s", 237);
   }
 
-  function drawHI(ctx, heading) {
-    face(ctx, "HEADING");
+  function drawHI(ctx, heading, relative) {
+    face(ctx, relative ? "GUIÑADA RELATIVA" : "HEADING");
     for (let bearing = 0; bearing < 360; bearing += 5) {
       const angle = (bearing - heading - 90) * Math.PI / 180;
       const major = bearing % 30 === 0;
       tick(ctx, angle, major ? 101 : 110, 116, major ? C.ink : C.muted, major ? 2 : 1);
       if (major) {
         const card = { 0: "N", 90: "E", 180: "S", 270: "W" };
-        at(ctx, angle, 84, card[bearing] || bearing / 10, 14,
+        at(ctx, angle, 84, (!relative && card[bearing]) || bearing / 10, 14,
           bearing === 0 ? C.amber : C.ink);
       }
     }
@@ -243,7 +260,7 @@ window.SixPackInstruments = (() => {
     line(ctx, 150, 118, 150, 174, C.readout, 2);
     line(ctx, 123, 150, 177, 150, C.readout, 2);
     circle(ctx, 150, 150, 7, C.face, C.readout, 2);
-    readout(ctx, `${String(Math.round(heading) % 360).padStart(3, "0")}°`, "HDG");
+    readout(ctx, `${String(Math.round(heading) % 360).padStart(3, "0")}°`, relative ? "REL" : "HDG");
   }
 
   function vsiAngle(speed) {
@@ -294,17 +311,18 @@ window.SixPackInstruments = (() => {
     ai: { keys: ["pitch", "roll"], draw: (ctx, f) => drawAI(ctx, f.pitch.value, f.roll.value), describe: f => `cabeceo ${f.pitch.value} grados, alabeo ${f.roll.value} grados` },
     alt: { keys: ["altitude"], draw: (ctx, f) => drawALT(ctx, f.altitude.value), describe: f => `${f.altitude.value} pies` },
     tc: { keys: ["turnRate", "slip"], draw: (ctx, f) => drawTC(ctx, f.turnRate.value, f.slip.value), describe: f => `viraje ${f.turnRate.value} grados por segundo, deslizamiento ${f.slip.value}` },
-    hi: { keys: ["heading"], draw: (ctx, f) => drawHI(ctx, f.heading.value), describe: f => `rumbo ${f.heading.value} grados` },
+    hi: { keys: ["heading"], draw: (ctx, f, relative) => drawHI(ctx, f.heading.value, relative), describe: (f, relative) => `${relative ? "guiñada relativa" : "rumbo"} ${f.heading.value.toFixed(1)} grados` },
     vsi: { keys: ["verticalSpeed"], draw: (ctx, f) => drawVSI(ctx, f.verticalSpeed.value), describe: f => `${f.verticalSpeed.value} pies por minuto` }
   };
 
-  function renderAll(canvases, fields) {
+  function renderAll(canvases, fields, source) {
+    const relative = source === "usb";
     for (const [name, definition] of Object.entries(definitions)) {
       const canvas = canvases[name];
       const ctx = prepare(canvas);
       if (definition.keys.every(key => fields[key].valid)) {
-        definition.draw(ctx, fields);
-        canvas.setAttribute("aria-label", `${canvas.parentElement.getAttribute("aria-label")}: ${definition.describe(fields)}`);
+        definition.draw(ctx, fields, relative);
+        canvas.setAttribute("aria-label", `${canvas.parentElement.getAttribute("aria-label")}: ${definition.describe(fields, relative)}`);
       } else {
         const signalLost = definition.keys.some(key => fields[key].reason === "signal");
         face(ctx, "INDICACIÓN NO DISPONIBLE");

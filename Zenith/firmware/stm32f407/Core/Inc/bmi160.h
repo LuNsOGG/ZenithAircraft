@@ -23,7 +23,8 @@ typedef enum {
 
 typedef struct {
     uint32_t sequence;
-    uint32_t time_ms; /* TIM2 at the start of the register burst. */
+    uint32_t time_ms; /* TIM2 tick of the poll that read this sample. */
+    uint32_t time_us; /* TIM5 immediately before the six-axis read. */
     int32_t accel_mm_s2[3];
     int32_t gyro_mdeg_s[3];
     uint8_t saturated_axes; /* Bits 0-2 accel X/Y/Z, 3-5 gyro X/Y/Z. */

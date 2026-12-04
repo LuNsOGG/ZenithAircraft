@@ -1,5 +1,6 @@
 #include "bmi160.h"
 #include "i2c1.h"
+#include "main.h"
 
 #include <math.h>
 
@@ -17,25 +18,25 @@
 #define ACC_GYRO_READY 0xC0U
 #define ADDRESS_LOW 0x68U
 #define ADDRESS_HIGH 0x69U
-#define POLL_PERIOD_MS 20U
+#define POLL_PERIOD_MS 2U
 #define STALE_MS 100U
 #define RETRY_MS 1000U
 
-/* ACC_CONF, ACC_RANGE, GYR_CONF, GYR_RANGE. Normal filters, ODR 100 Hz. */
-static const uint8_t configuration[] = {0x28U, 0x05U, 0x28U, 0x02U};
+/* ACC_CONF, ACC_RANGE, GYR_CONF, GYR_RANGE. Normal filters, ODR 200 Hz. */
+static const uint8_t configuration[] = {0x29U, 0x05U, 0x29U, 0x02U};
 #define ACCEL_SCALE (9806.65f / 8192.0f) /* mm/s² per LSB at ±4 g */
 #define GYRO_SCALE (500000.0f / 32768.0f) /* mdeg/s per LSB at ±500 deg/s */
 
 typedef enum {
     PROBE_LOW, PROBE_HIGH, RESET, CONFIGURE, START_ACCEL, START_GYRO,
-    VERIFY_MODE, VERIFY_CONFIG, CHECK_DATA, READ_DATA
+    VERIFY_MODE, VERIFY_CONFIG, CHECK_DATA
 } bmi160_step_t;
 
 volatile bmi160_sample_t g_bmi160_sample;
 volatile bmi160_status_t g_bmi160_status;
 
 static bmi160_step_t step;
-static uint32_t step_tick_ms, delay_ms, last_ready_ms, last_poll_ms;
+static uint32_t step_tick_ms, delay_ms, last_ready_ms;
 static size_t config_index;
 static bool other_id_seen;
 
@@ -109,11 +110,12 @@ static int32_t SignedLE(const uint8_t *data)
     return word < 0x8000U ? (int32_t)word : (int32_t)word - 0x10000;
 }
 
-static void Publish(const uint8_t data[12], uint32_t tick_ms)
+static void Publish(const uint8_t data[12], uint32_t tick_ms, uint32_t time_us)
 {
     bmi160_sample_t sample = {
         .sequence = g_bmi160_sample.sequence + 1U,
         .time_ms = tick_ms,
+        .time_us = time_us,
         .valid = true
     };
     for (size_t axis = 0; axis < 3U; ++axis) {
@@ -196,23 +198,22 @@ bool Bmi160_Poll(uint32_t tick_ms)
         }
         break;
     case CHECK_DATA:
-        if (CheckBus(I2c1_Read(address, STATUS_REG, data, 1U), tick_ms)) {
-            g_bmi160_status.status = data[0];
-            last_poll_ms = tick_ms;
-            if ((data[0] & ACC_GYRO_READY) == ACC_GYRO_READY) {
-                Schedule(READ_DATA, tick_ms, 0U);
-            } else if ((uint32_t)(tick_ms - last_ready_ms) >= STALE_MS) {
-                Retry(BMI160_DATA_TIMEOUT, tick_ms);
-            } else {
-                Schedule(CHECK_DATA, tick_ms, POLL_PERIOD_MS);
-            }
+        if (!CheckBus(I2c1_Read(address, STATUS_REG, data, 1U), tick_ms)) {
+            break;
         }
-        break;
-    case READ_DATA:
-        if (CheckBus(I2c1_Read(address, MOTION_REG, data, sizeof data), tick_ms)) {
-            Publish(data, tick_ms);
-            Schedule(CHECK_DATA, last_poll_ms, POLL_PERIOD_MS);
-            return true;
+        g_bmi160_status.status = data[0];
+        if ((data[0] & ACC_GYRO_READY) == ACC_GYRO_READY) {
+            /* Read both axes groups now instead of waiting another main-loop tick. */
+            const uint32_t time_us = Platform_TimeUs();
+            if (CheckBus(I2c1_Read(address, MOTION_REG, data, sizeof data), tick_ms)) {
+                Publish(data, tick_ms, time_us);
+                Schedule(CHECK_DATA, tick_ms, POLL_PERIOD_MS);
+                return true;
+            }
+        } else if ((uint32_t)(tick_ms - last_ready_ms) >= STALE_MS) {
+            Retry(BMI160_DATA_TIMEOUT, tick_ms);
+        } else {
+            Schedule(CHECK_DATA, tick_ms, POLL_PERIOD_MS);
         }
         break;
     }

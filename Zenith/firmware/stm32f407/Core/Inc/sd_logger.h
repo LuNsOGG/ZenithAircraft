@@ -22,11 +22,12 @@ typedef struct {
 } sd_log_altitudes_t;
 
 /* Foreground only. Enqueue functions can run during an SD wait. */
-uint32_t SdLogger_Sample(uint32_t time_us, const bmp388_sample_t *sample,
-                         bmp388_result_t result, uint32_t flags, sd_log_altitudes_t altitudes);
-void SdLogger_ImuSample(uint32_t time_us, const bmi160_sample_t *sample);
-void SdLogger_ReferenceSet(uint32_t time_us, uint32_t sequence, double pressure_pa);
+void SdLogger_BaroSample(uint32_t time_us, const bmp388_sample_t *sample,
+                        bmp388_result_t result, uint32_t flags, sd_log_altitudes_t altitudes);
+void SdLogger_ImuSample(const bmi160_sample_t *sample);
+void SdLogger_ReferenceSet(uint32_t time_us, double pressure_pa);
 void SdLogger_ReferenceClear(uint32_t time_us);
+void SdLogger_Capture(bool imu_fresh);
 void SdLogger_Poll(void);
 bool SdLogger_RequestFinish(void);
 
@@ -34,9 +35,8 @@ extern volatile sd_logger_state_t g_sd_logger_state;
 extern volatile uint32_t g_sd_logger_fs_result; /* FatFs FRESULT. */
 extern volatile uint32_t g_sd_logger_session_number;
 extern volatile uint32_t g_sd_logger_queue_high_water;
-extern volatile uint32_t g_sd_logger_sample_drops;
-extern volatile uint32_t g_sd_logger_imu_sample_drops;
-extern volatile uint32_t g_sd_logger_event_drops;
+extern volatile uint32_t g_sd_logger_row_drops;
+extern volatile uint32_t g_sd_logger_missed_rows;
 extern volatile uint32_t g_sd_logger_rows_written;
 extern volatile uint32_t g_sd_logger_rows_synced;
 extern volatile uint32_t g_sd_logger_unconfirmed_rows;

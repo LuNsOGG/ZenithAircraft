@@ -15,27 +15,26 @@ static uint32_t fail_read;
 static uint32_t inject_irq;
 static uint32_t reject_int_write;
 static uint32_t data_reads;
-static uint32_t log_samples, log_sets, log_clears;
+static uint32_t last_log_time_us, log_sets, log_clears;
 
 #define CHECK(expression) do { ++test_count; if (!(expression)) { \
     ++test_failures; if (test_first_failure == 0U) test_first_failure = __LINE__; } } while (0)
 
 uint32_t Platform_TimeUs(void) { return now_us; }
 
-uint32_t SdLogger_Sample(uint32_t time_us, const bmp388_sample_t *sample,
-                         bmp388_result_t result, uint32_t flags, sd_log_altitudes_t altitudes)
+void SdLogger_BaroSample(uint32_t time_us, const bmp388_sample_t *sample,
+                        bmp388_result_t result, uint32_t flags, sd_log_altitudes_t altitudes)
 {
-    (void)time_us;
+    last_log_time_us = time_us;
     (void)sample;
     (void)result;
     (void)flags;
     (void)altitudes;
-    return ++log_samples;
 }
 
-void SdLogger_ReferenceSet(uint32_t time_us, uint32_t sequence, double pressure_pa)
+void SdLogger_ReferenceSet(uint32_t time_us, double pressure_pa)
 {
-    CHECK(time_us == g_bmp388_sample_time_us && sequence == log_samples);
+    CHECK(time_us == g_bmp388_sample_time_us && time_us == last_log_time_us);
     CHECK(pressure_pa == g_baro_reference_pa);
     ++log_sets;
 }

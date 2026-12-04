@@ -210,9 +210,9 @@ static void ServiceDataReady(void)
         .relative_valid = g_baro_valid != 0U && g_baro_reference_ready != 0U,
         .estimated_valid = g_baro_estimated_valid != 0U
     };
-    const uint32_t sequence = SdLogger_Sample(timestamp, &sample, result, flags, altitudes);
+    SdLogger_BaroSample(timestamp, &sample, result, flags, altitudes);
     if (reference_was_ready == 0U && g_baro_reference_ready != 0U) {
-        SdLogger_ReferenceSet(timestamp, sequence, g_baro_reference_pa);
+        SdLogger_ReferenceSet(timestamp, g_baro_reference_pa);
     }
 }
 

@@ -16,7 +16,7 @@ La compilación genera `build/Debug/zenith_aircraft.elf`, `.hex`, `.bin` y `.map
 
 ## Registro autónomo en microSD
 
-El registrador guarda presión, temperatura y ambas alturas filtradas del BMP388 junto con la aceleración y la velocidad angular del BMI160 en un CSV por sesión. La [guía del registrador](sd/README.md) incluye el contrato CSV v3, las versiones anteriores, la descarga por USB-C y el procedimiento de banco. El [ejemplo v3 para SIL SixPack](sd/sixpack_log_v3.csv) incluye filas de los dos sensores.
+El registrador guarda presión, temperatura y ambas alturas filtradas del BMP388 junto con la aceleración y la velocidad angular del BMI160 en una misma fila de CSV v4. La [guía del registrador](sd/README.md) incluye las unidades, la cadencia nominal de 200 filas/s, la descarga por USB-C y el procedimiento de banco. El [ejemplo v4 para SIL SixPack](sd/sixpack_log_v4.csv) muestra cómo identificar una lectura reutilizada mediante su secuencia y edad.
 
 ## Estructura y alcance actual
 

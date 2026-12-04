@@ -1,82 +1,61 @@
 #include "sd_logger.h"
 
 #include "application.h"
+#include "barometric_altitude.h"
 #include "ff.h"
 #include "main.h"
 
 #include <math.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
 #define LOG_QUEUE_CAPACITY 512U
-#define LOG_EVENT_RESERVE 16U
-#define LOG_STAGE_BYTES 2048U
-#define LOG_ROW_BYTES 192U
+#define LOG_ROW_PERIOD_US 5000U
+#define LOG_SENSOR_AGE_LIMIT_US 100000U
+#define LOG_STAGE_BYTES 4096U
+#define LOG_ROW_BYTES 320U
 #define LOG_MOUNT_RETRY_US 2000000U
 #define LOG_SYNC_PERIOD_US 1000000U
 #define LOG_LAST_SESSION 99999U
-#define LOG_CSV_VERSION "3"
-#define CSV_EMPTY_IMU_VALUES ",,,,,,,"
-#define CSV_EMPTY_IMU_STATUS ",,,"
-#define CSV_EMPTY_IMU_FIELDS CSV_EMPTY_IMU_VALUES CSV_EMPTY_IMU_STATUS
-#define CSV_EMPTY_BARO_AFTER_VALID ",,,,,,,,,,"
 
 static const char csv_header[] =
-    "format_version,record,time_us,sequence,pressure_pa,temperature_c,valid,"
-    "reference_pa,bmp_flags,bmp_result,sd_samples_dropped,sd_events_dropped,bmp_events_overrun,"
+    "format_version,time_us,sequence,bmp_sequence,bmp_age_us,pressure_pa,temperature_c,bmp_valid,"
     "relative_altitude_m,estimated_altitude_m,relative_valid,estimated_valid,"
+    "reference_revision,reference_time_us,reference_pa,imu_sequence,imu_age_us,imu_valid,"
     "imu_ax_mm_s2,imu_ay_mm_s2,imu_az_mm_s2,imu_gx_mdeg_s,imu_gy_mdeg_s,imu_gz_mdeg_s,"
-    "imu_saturated_axes,sd_imu_samples_dropped,bmi_errors,bmi_last_error\r\n";
-
-typedef enum { SAMPLE, IMU_SAMPLE, REFERENCE_SET, REFERENCE_CLEAR } record_kind_t;
+    "imu_saturated_axes,sd_rows_dropped,schedule_rows_missed,bmp_events_overrun,bmi_errors\r\n";
 
 typedef struct {
-    double pressure_pa;
-    double temperature_c;
-    uint32_t flags;
-    bmp388_result_t result;
+    uint64_t time_us, reference_time_us;
+    double pressure_pa, temperature_c, reference_pa;
     sd_log_altitudes_t altitudes;
-} baro_record_t;
-
-typedef struct {
-    int32_t accel_mm_s2[3];
-    int32_t gyro_mdeg_s[3];
+    uint32_t sequence, bmp_sequence, imu_sequence, reference_revision;
+    uint32_t row_drops, missed_rows, bmp_overruns, bmi_errors;
+    int32_t bmp_age_us, imu_age_us;
+    int32_t accel_mm_s2[3], gyro_mdeg_s[3];
     uint8_t saturated_axes;
-} imu_record_t;
-
-typedef struct {
-    uint64_t time_us;
-    uint32_t sequence;
-    record_kind_t kind;
-    union {
-        baro_record_t baro;
-        imu_record_t imu;
-        double reference_pa;
-    } data;
+    bool bmp_values, bmp_valid, imu_valid, reference_ready, reference_changed;
 } log_record_t;
-
-_Static_assert(sizeof(log_record_t) <= 64U, "Keep the shared logger queue within 32 KiB");
 
 volatile sd_logger_state_t g_sd_logger_state;
 volatile uint32_t g_sd_logger_fs_result;
 volatile uint32_t g_sd_logger_session_number;
 volatile uint32_t g_sd_logger_queue_high_water;
-volatile uint32_t g_sd_logger_sample_drops;
-volatile uint32_t g_sd_logger_imu_sample_drops;
-volatile uint32_t g_sd_logger_event_drops;
+volatile uint32_t g_sd_logger_row_drops;
+volatile uint32_t g_sd_logger_missed_rows;
 volatile uint32_t g_sd_logger_rows_written;
 volatile uint32_t g_sd_logger_rows_synced;
 volatile uint32_t g_sd_logger_unconfirmed_rows;
 
 static FATFS volume;
 static FIL session;
+static log_record_t latest;
+static uint64_t last_bmp_us, last_imu_us;
+static bool have_bmp, have_imu;
 static log_record_t queue[LOG_QUEUE_CAPACITY];
-static uint32_t head, tail, queued;
-static uint32_t bmp_sequence;
+static uint32_t head, tail, queued, sequence;
 static uint32_t last_clock_low;
-static uint64_t clock_us;
-static uint64_t next_mount_us, next_sync_us;
+static uint64_t clock_us, next_row_us, next_mount_us, next_sync_us;
 static uint32_t candidate = 1U;
 static char stage[LOG_STAGE_BYTES];
 static UINT stage_used;
@@ -96,71 +75,108 @@ static uint64_t Timestamp(uint32_t captured_us)
     return now - (uint32_t)(last_clock_low - captured_us);
 }
 
-static void Enqueue(log_record_t record)
+void SdLogger_BaroSample(uint32_t time_us, const bmp388_sample_t *sample,
+                        bmp388_result_t result, uint32_t flags, sd_log_altitudes_t altitudes)
+{
+    last_bmp_us = Timestamp(time_us);
+    have_bmp = true;
+    ++latest.bmp_sequence;
+    latest.pressure_pa = sample->pressure_pa;
+    latest.temperature_c = sample->temperature_c;
+    altitudes.relative_valid = altitudes.relative_valid && isfinite(altitudes.relative_m);
+    altitudes.estimated_valid = altitudes.estimated_valid && isfinite(altitudes.estimated_m);
+    latest.altitudes = altitudes;
+    latest.bmp_values = (result == BMP388_OK || result == BMP388_OUT_OF_RANGE) &&
+        isfinite(sample->pressure_pa) && isfinite(sample->temperature_c);
+    latest.bmp_valid =
+        (flags & (BMP388_SAMPLE_VALID | BMP388_TIME_UNCERTAIN)) == BMP388_SAMPLE_VALID;
+}
+
+void SdLogger_ImuSample(const bmi160_sample_t *sample)
+{
+    if (!sample->valid) {
+        return;
+    }
+    last_imu_us = Timestamp(sample->time_us);
+    have_imu = true;
+    latest.imu_sequence = sample->sequence;
+    memcpy(latest.accel_mm_s2, sample->accel_mm_s2, sizeof latest.accel_mm_s2);
+    memcpy(latest.gyro_mdeg_s, sample->gyro_mdeg_s, sizeof latest.gyro_mdeg_s);
+    latest.saturated_axes = sample->saturated_axes;
+}
+
+static void ChangeReference(uint32_t time_us, double pressure_pa, bool ready)
+{
+    ++latest.reference_revision;
+    latest.reference_time_us = Timestamp(time_us);
+    latest.reference_pa = pressure_pa;
+    latest.reference_ready = ready;
+    latest.reference_changed = true;
+}
+
+void SdLogger_ReferenceSet(uint32_t time_us, double pressure_pa)
+{
+    ChangeReference(time_us, pressure_pa, true);
+}
+
+void SdLogger_ReferenceClear(uint32_t time_us)
+{
+    ChangeReference(time_us, 0.0, false);
+}
+
+static int32_t AgeUs(uint64_t now, uint64_t acquired, bool available)
+{
+    const uint64_t age = now - acquired;
+    return available && age < LOG_SENSOR_AGE_LIMIT_US ? (int32_t)age : -1;
+}
+
+void SdLogger_Capture(bool imu_fresh)
 {
     if (g_sd_logger_state == SD_LOGGER_FINISHING || g_sd_logger_state == SD_LOGGER_FINISHED) {
         return;
     }
-    const bool is_sample = record.kind == SAMPLE || record.kind == IMU_SAMPLE;
-    const uint32_t limit = is_sample ? LOG_QUEUE_CAPACITY - LOG_EVENT_RESERVE :
-                                      LOG_QUEUE_CAPACITY;
-    if (queued >= limit || g_sd_logger_state == SD_LOGGER_FAILED) {
-        if (record.kind == SAMPLE) {
-            ++g_sd_logger_sample_drops;
-        } else if (record.kind == IMU_SAMPLE) {
-            ++g_sd_logger_imu_sample_drops;
-        } else {
-            ++g_sd_logger_event_drops;
-        }
+    const uint64_t now = ClockNow();
+    if (now < next_row_us) {
         return;
     }
-    queue[head] = record;
+    /* Keep the grid phase through delays. Record one real snapshot, with no
+     * invented intermediate rows if the foreground missed scheduled slots. */
+    if (next_row_us == 0U) {
+        next_row_us = now;
+    }
+    const uint64_t slots = (now - next_row_us) / LOG_ROW_PERIOD_US + 1U;
+    next_row_us += slots * LOG_ROW_PERIOD_US;
+    sequence += (uint32_t)slots;
+    g_sd_logger_missed_rows += (uint32_t)(slots - 1U);
+    if (queued == LOG_QUEUE_CAPACITY || g_sd_logger_state == SD_LOGGER_FAILED) {
+        ++g_sd_logger_row_drops;
+        return;
+    }
+
+    log_record_t *const row = &queue[head];
+    *row = latest;
+    row->time_us = now;
+    row->sequence = sequence;
+    row->bmp_age_us = AgeUs(now, last_bmp_us, have_bmp);
+    row->imu_age_us = AgeUs(now, last_imu_us, have_imu);
+    row->bmp_values = row->bmp_values && row->bmp_age_us >= 0;
+    row->bmp_valid = row->bmp_values && row->bmp_valid && g_bmp388_sample_valid != 0U;
+    row->altitudes.relative_valid = row->altitudes.relative_valid &&
+        row->bmp_age_us >= 0 && g_baro_valid != 0U && row->reference_ready;
+    row->altitudes.estimated_valid = row->altitudes.estimated_valid &&
+        row->bmp_age_us >= 0 && g_baro_estimated_valid != 0U;
+    row->imu_valid = imu_fresh && row->imu_age_us >= 0;
+    row->row_drops = g_sd_logger_row_drops;
+    row->missed_rows = g_sd_logger_missed_rows;
+    row->bmp_overruns = g_bmp388_event_overrun_count;
+    row->bmi_errors = g_bmi160_status.errors;
+    latest.reference_changed = false;
+
     head = (head + 1U) % LOG_QUEUE_CAPACITY;
     ++queued;
     if (queued > g_sd_logger_queue_high_water) {
         g_sd_logger_queue_high_water = queued;
     }
-}
-
-uint32_t SdLogger_Sample(uint32_t time_us, const bmp388_sample_t *sample,
-                         bmp388_result_t result, uint32_t flags, sd_log_altitudes_t altitudes)
-{
-    ++bmp_sequence;
-    Enqueue((log_record_t){
-        .kind = SAMPLE, .time_us = Timestamp(time_us), .sequence = bmp_sequence,
-        .data.baro = {
-            .pressure_pa = sample->pressure_pa, .temperature_c = sample->temperature_c,
-            .result = result, .flags = flags, .altitudes = altitudes
-        }
-    });
-    return bmp_sequence;
-}
-
-void SdLogger_ImuSample(uint32_t time_us, const bmi160_sample_t *sample)
-{
-    if (!sample->valid) {
-        return;
-    }
-    log_record_t record = {
-        .kind = IMU_SAMPLE, .time_us = Timestamp(time_us), .sequence = sample->sequence,
-        .data.imu.saturated_axes = sample->saturated_axes
-    };
-    memcpy(record.data.imu.accel_mm_s2, sample->accel_mm_s2, sizeof sample->accel_mm_s2);
-    memcpy(record.data.imu.gyro_mdeg_s, sample->gyro_mdeg_s, sizeof sample->gyro_mdeg_s);
-    Enqueue(record);
-}
-
-void SdLogger_ReferenceSet(uint32_t time_us, uint32_t sample_sequence, double pressure_pa)
-{
-    Enqueue((log_record_t){
-        .kind = REFERENCE_SET, .time_us = Timestamp(time_us),
-        .sequence = sample_sequence, .data.reference_pa = pressure_pa
-    });
-}
-
-void SdLogger_ReferenceClear(uint32_t time_us)
-{
-    Enqueue((log_record_t){.kind = REFERENCE_CLEAR, .time_us = Timestamp(time_us)});
 }
 
 static void Fail(FRESULT result)
@@ -219,7 +235,6 @@ static void OpenSession(void)
 
 static void FormatTime(char out[21], uint64_t time_us)
 {
-    /* Newlib-nano printf need only support native unsigned long here. */
     const unsigned long seconds = (unsigned long)(time_us / 1000000U);
     const unsigned long remainder = (unsigned long)(time_us % 1000000U);
     if (seconds == 0UL) {
@@ -229,62 +244,47 @@ static void FormatTime(char out[21], uint64_t time_us)
     }
 }
 
-static void FormatAltitude(char out[24], double height, bool valid)
+static void FormatValue(char out[24], double value, bool available)
 {
     out[0] = '\0';
-    if (valid) {
-        (void)snprintf(out, 24U, "%.3f", height);
+    if (available) {
+        (void)snprintf(out, 24, "%.3f", value);
     }
 }
 
-static int FormatRecord(char *out, size_t size, const log_record_t *record)
+static int FormatRecord(char *out, size_t size, const log_record_t *row)
 {
-    char time[21];
-    FormatTime(time, record->time_us);
-    if (record->kind == REFERENCE_SET) {
-        return snprintf(out, size, LOG_CSV_VERSION ",reference_set,%s,%lu,,,,%.3f,,,,,,,,,"
-                        CSV_EMPTY_IMU_FIELDS "\r\n",
-                        time, (unsigned long)record->sequence, record->data.reference_pa);
+    char time[21], reference_time[21] = "";
+    char pressure_temperature[48] = ",";
+    char relative[24], estimated[24], reference_pa[24];
+    char motion[80] = ",,,,,,";
+    FormatTime(time, row->time_us);
+    if (row->reference_changed) {
+        FormatTime(reference_time, row->reference_time_us);
     }
-    if (record->kind == REFERENCE_CLEAR) {
-        return snprintf(out, size, LOG_CSV_VERSION ",reference_clear,%s,,,,,,,,,,,,,,"
-                        CSV_EMPTY_IMU_FIELDS "\r\n", time);
+    FormatValue(reference_pa, row->reference_pa, row->reference_ready);
+    FormatValue(relative, row->altitudes.relative_m, row->altitudes.relative_valid);
+    FormatValue(estimated, row->altitudes.estimated_m, row->altitudes.estimated_valid);
+    if (row->bmp_values) {
+        (void)snprintf(pressure_temperature, sizeof pressure_temperature, "%.3f,%.3f",
+                       row->pressure_pa, row->temperature_c);
     }
-    if (record->kind == IMU_SAMPLE) {
-        const imu_record_t *imu = &record->data.imu;
-        return snprintf(out, size, LOG_CSV_VERSION ",imu,%s,%lu,,,1"
-                        CSV_EMPTY_BARO_AFTER_VALID ",%ld,%ld,%ld,%ld,%ld,%ld,%u"
-                        CSV_EMPTY_IMU_STATUS "\r\n",
-                        time, (unsigned long)record->sequence,
-                        (long)imu->accel_mm_s2[0], (long)imu->accel_mm_s2[1],
-                        (long)imu->accel_mm_s2[2], (long)imu->gyro_mdeg_s[0],
-                        (long)imu->gyro_mdeg_s[1], (long)imu->gyro_mdeg_s[2],
-                        (unsigned)imu->saturated_axes);
+    if (row->imu_valid) {
+        (void)snprintf(motion, sizeof motion, "%ld,%ld,%ld,%ld,%ld,%ld,%u",
+                       (long)row->accel_mm_s2[0], (long)row->accel_mm_s2[1],
+                       (long)row->accel_mm_s2[2], (long)row->gyro_mdeg_s[0],
+                       (long)row->gyro_mdeg_s[1], (long)row->gyro_mdeg_s[2],
+                       (unsigned)row->saturated_axes);
     }
-    const baro_record_t *baro = &record->data.baro;
-    const unsigned valid =
-        (baro->flags & (BMP388_SAMPLE_VALID | BMP388_TIME_UNCERTAIN)) == BMP388_SAMPLE_VALID;
-    const bool relative_valid = baro->altitudes.relative_valid &&
-        isfinite(baro->altitudes.relative_m);
-    const bool estimated_valid = baro->altitudes.estimated_valid &&
-        isfinite(baro->altitudes.estimated_m);
-    char relative[24], estimated[24];
-    FormatAltitude(relative, baro->altitudes.relative_m, relative_valid);
-    FormatAltitude(estimated, baro->altitudes.estimated_m, estimated_valid);
-    if ((baro->result == BMP388_OK || baro->result == BMP388_OUT_OF_RANGE) &&
-        isfinite(baro->pressure_pa) && isfinite(baro->temperature_c)) {
-        return snprintf(out, size, LOG_CSV_VERSION ",sample,%s,%lu,%.3f,%.3f,%u,,%lu,%u,,,,%s,%s,%u,%u"
-                        CSV_EMPTY_IMU_FIELDS "\r\n",
-                        time, (unsigned long)record->sequence, baro->pressure_pa,
-                        baro->temperature_c, valid, (unsigned long)baro->flags,
-                        (unsigned)baro->result, relative, estimated,
-                        (unsigned)relative_valid, (unsigned)estimated_valid);
-    }
-    return snprintf(out, size, LOG_CSV_VERSION ",sample,%s,%lu,,,0,,%lu,%u,,,,%s,%s,%u,%u"
-                    CSV_EMPTY_IMU_FIELDS "\r\n",
-                    time, (unsigned long)record->sequence,
-                    (unsigned long)baro->flags, (unsigned)baro->result, relative, estimated,
-                    (unsigned)relative_valid, (unsigned)estimated_valid);
+    return snprintf(out, size,
+        "4,%s,%lu,%lu,%ld,%s,%u,%s,%s,%u,%u,%lu,%s,%s,%lu,%ld,%u,%s,%lu,%lu,%lu,%lu\r\n",
+        time, (unsigned long)row->sequence, (unsigned long)row->bmp_sequence,
+        (long)row->bmp_age_us, pressure_temperature, (unsigned)row->bmp_valid,
+        relative, estimated, (unsigned)row->altitudes.relative_valid, (unsigned)row->altitudes.estimated_valid,
+        (unsigned long)row->reference_revision, reference_time, reference_pa,
+        (unsigned long)row->imu_sequence, (long)row->imu_age_us, (unsigned)row->imu_valid, motion,
+        (unsigned long)row->row_drops, (unsigned long)row->missed_rows,
+        (unsigned long)row->bmp_overruns, (unsigned long)row->bmi_errors);
 }
 
 static bool StageRow(int length)
@@ -298,18 +298,9 @@ static bool StageRow(int length)
     return true;
 }
 
-static void SyncSession(uint64_t now, bool finish)
+static void SyncSession(bool finish)
 {
-    char time[21];
-    FormatTime(time, now);
-    const int length = snprintf(stage + stage_used, LOG_ROW_BYTES,
-        LOG_CSV_VERSION ",status,%s,,,,,,,,%lu,%lu,%lu,,,," CSV_EMPTY_IMU_VALUES ",%lu,%lu,%u\r\n",
-        time,
-        (unsigned long)g_sd_logger_sample_drops, (unsigned long)g_sd_logger_event_drops,
-        (unsigned long)g_bmp388_event_overrun_count,
-        (unsigned long)g_sd_logger_imu_sample_drops, (unsigned long)g_bmi160_status.errors,
-        (unsigned)g_bmi160_status.error);
-    if (!StageRow(length) || !FlushStage()) {
+    if (!FlushStage()) {
         return;
     }
     const FRESULT result = finish ? f_close(&session) : f_sync(&session);
@@ -357,9 +348,8 @@ void SdLogger_Poll(void)
             }
             const bool finishing = g_sd_logger_state == SD_LOGGER_FINISHING;
             if ((!finishing && now >= next_sync_us) || (finishing && queued == 0U)) {
-                SyncSession(now, finishing);
+                SyncSession(finishing);
             } else if (queued != 0U) {
-                /* One CSV row per pass. Disk waits may enqueue more records. */
                 const int length = FormatRecord(stage + stage_used, LOG_ROW_BYTES, &queue[tail]);
                 if (StageRow(length)) {
                     tail = (tail + 1U) % LOG_QUEUE_CAPACITY;

@@ -13,6 +13,7 @@ extern volatile uint32_t g_usb_irq_count;
 extern volatile uint32_t g_usb_frame_count;
 extern volatile uint32_t g_usb_drop_count;
 extern volatile uint32_t g_usb_imu_drop_count;
+extern volatile uint32_t g_usb_gps_drop_count;
 extern volatile uint32_t g_usb_zero_count;
 extern volatile uint32_t g_usb_command_error_count;
 

@@ -19,6 +19,7 @@
 #include "main.h"
 #include "application.h"
 #include "bmi160.h"
+#include "bz251.h"
 #include "i2c1.h"
 #include "sd_export.h"
 #include "sd_logger.h"
@@ -435,6 +436,7 @@ static void ServiceRealtime(uint32_t tick)
         const bmi160_sample_t sample = g_bmi160_sample;
         SdLogger_ImuSample(&sample);
     }
+    Bz251_Poll(g_tim2_irq_count);
     SdLogger_Capture(Bmi160_IsFresh(g_tim2_irq_count));
     SerialOutput_Poll();
 }
@@ -457,6 +459,7 @@ int main(void)
     Platform_DataReadyInit();
     Application_Init(Platform_SPI_Read, Platform_SPI_Write, g_tim2_irq_count);
     Bmi160_Init(g_tim2_irq_count);
+    Bz251_Init(g_tim2_irq_count);
     g_platform_ready = 1U;
     __asm volatile ("cpsie i" ::: "memory");
     SerialOutput_Init();

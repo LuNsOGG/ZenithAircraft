@@ -4,6 +4,7 @@ window.SixPackUsbTelemetry = (() => {
   const UINT32_MAX = 0xffffffff;
   const MAX_LINE_LENGTH = 511;
   const STALE_AFTER_MS = 500;
+  const GPS_STALE_AFTER_MS = 2500;
   const VSI_WINDOW_MS = 2500;
   const VSI_MIN_SPAN_MS = 500;
   const VSI_MAX_SAMPLES = 64;
@@ -11,6 +12,7 @@ window.SixPackUsbTelemetry = (() => {
   const TURN_TAU_MS = 300;
   const SLIP_TAU_MS = 450;
   const FEET_PER_METER = 1 / 0.3048;
+  const KNOTS_PER_MPS = 3600 / 1852;
   const GRAVITY = 9.80665;
   const RAD = Math.PI / 180;
   const DOWN = [0, 0, 1];
@@ -56,6 +58,52 @@ window.SixPackUsbTelemetry = (() => {
     return { ...data, kind: "bmi160" };
   }
 
+  function decodeGps(data) {
+    const { proto, age_ms: ageMs, valid } = data;
+    if (data.gps !== 1 || !uint(proto, 2) || !uint(valid, 127) ||
+        !Number.isInteger(ageMs) || ageMs < -1 || ageMs >= GPS_STALE_AFTER_MS ||
+        (proto === 0) !== (ageMs === -1) || (proto === 0 && valid !== 0) ||
+        ((valid & 0x0e) && !(valid & 1))) {
+      throw new Error("Estado de navegación GPS incoherente");
+    }
+
+    function integer(key, min = 0, max = UINT32_MAX) {
+      const value = data[key];
+      if (!Number.isInteger(value) || value < min || value > max) throw new Error(`Campo GPS inválido: ${key}`);
+      return value;
+    }
+
+    function optional(bit, key, min, max, scale = 1) {
+      return valid & (1 << bit) ? integer(key, min, max) / scale : null;
+    }
+
+    return {
+      kind: "gps",
+      seq: integer("seq"),
+      ms: integer("ms"),
+      ageMs: ageMs < 0 ? null : ageMs,
+      protocol: [null, "NMEA", "UBX"][proto],
+      fix: proto === 0 ? null : {
+        latitudeDeg: optional(0, "lat_e7", -900_000_000, 900_000_000, 10_000_000),
+        longitudeDeg: optional(0, "lon_e7", -1_800_000_000, 1_800_000_000, 10_000_000),
+        altitudeMslM: optional(1, "alt_msl_mm", -0x80000000, 0x7fffffff, 1000),
+        speedMps: optional(2, "speed_mm_s", 0, 0x7fffffff, 1000),
+        courseDeg: optional(3, "cog_e5", 0, 35_999_999, 100_000),
+        satellites: optional(4, "sv", 0, 255),
+        hdop: optional(5, "hdop_centi", 0, 65535, 100),
+        utcMs: optional(6, "utc_ms", 0, 86_399_999)
+      },
+      diagnostics: {
+        baud: integer("baud", 1, 1_000_000),
+        receivedBytes: integer("rx"),
+        uartErrors: integer("uart_err"),
+        lostBytes: integer("rx_lost"),
+        badPackets: integer("bad"),
+        usbDrops: integer("drops")
+      }
+    };
+  }
+
   function createDecoder() {
     let buffer = "";
     let discarding = false;
@@ -69,6 +117,7 @@ window.SixPackUsbTelemetry = (() => {
         if (data && typeof data === "object" && !Array.isArray(data)) {
           if (Object.hasOwn(data, "imu")) return decodeImu(data);
           if (Object.hasOwn(data, "v")) return decodeBarometer(data);
+          if (Object.hasOwn(data, "gps")) return decodeGps(data);
           if (Object.hasOwn(data, "sd")) return null;
         }
         throw new Error("Trama desconocida");
@@ -238,10 +287,10 @@ window.SixPackUsbTelemetry = (() => {
   function createTelemetry() {
     const estimator = createAttitudeEstimator();
     const altitudeSamples = [];
-    let barometer, imu, attitude, vsi, turn, slip;
+    let barometer, imu, gps, attitude, vsi, turn, slip;
 
     function reset() {
-      barometer = imu = attitude = vsi = turn = slip = null;
+      barometer = imu = gps = attitude = vsi = turn = slip = null;
       altitudeSamples.length = 0;
       estimator.reset();
     }
@@ -291,11 +340,27 @@ window.SixPackUsbTelemetry = (() => {
     function ingest(frame, nowMs) {
       if (frame.kind === "bmp388") ingestBarometer(frame, nowMs);
       if (frame.kind === "bmi160") ingestImu(frame, nowMs);
+      if (frame.kind === "gps") {
+        const repeated = gps?.frame.seq === frame.seq && gps.frame.ms === frame.ms;
+        let sampledAt = frame.ageMs === null ? null : nowMs - frame.ageMs;
+        if (repeated && gps.sampledAt !== null && sampledAt !== null) sampledAt = Math.min(gps.sampledAt, sampledAt);
+        gps = { frame, receivedAt: nowMs, sampledAt };
+      }
+    }
+
+    function readGps(nowMs) {
+      if (!gps || nowMs - gps.receivedAt >= GPS_STALE_AFTER_MS) return null;
+      if (gps.sampledAt !== null && nowMs - gps.sampledAt >= GPS_STALE_AFTER_MS) {
+        return { ...gps.frame, ageMs: null, protocol: null, fix: null };
+      }
+      return gps.frame;
     }
 
     function read(nowMs, altitudeMode = "asl") {
       const bmp388 = barometer && nowMs - barometer.receivedAt <= STALE_AFTER_MS ? barometer.frame : null;
       const bmi160 = imu && nowMs - (imu.frame.ok ? imu.sampledAt : imu.receivedAt) <= STALE_AFTER_MS ? imu.frame : null;
+      const currentGps = readGps(nowMs);
+      const groundSpeedMps = currentGps?.fix?.speedMps;
       const currentAttitude = bmi160?.ok ? attitude : null;
       const usableHeading = currentAttitude && Math.cos(currentAttitude.pitchDeg * RAD) >= 0.1;
       const heightKey = altitudeMode === "rel" ? "rel" : "asl";
@@ -309,6 +374,7 @@ window.SixPackUsbTelemetry = (() => {
         source: "usb",
         fields: {
           airspeed: reading(null, "Sensor de velocidad de aire pendiente", "unavailable"),
+          groundSpeed: reading(groundSpeedMps == null ? null : groundSpeedMps * KNOTS_PER_MPS, "Sin velocidad GNSS vigente"),
           pitch: reading(currentAttitude?.pitchDeg, bmiNotice),
           roll: reading(currentAttitude?.rollDeg, bmiNotice),
           altitude: reading(altitude, altitudeNotice),
@@ -320,6 +386,7 @@ window.SixPackUsbTelemetry = (() => {
         },
         bmp388,
         bmi160,
+        gps: currentGps,
         attitude: currentAttitude,
         verticalSpeedFpm
       };

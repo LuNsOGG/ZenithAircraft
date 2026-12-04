@@ -21,12 +21,16 @@
   const presentationToggle = document.getElementById("presentation-toggle");
   const presentationPause = document.getElementById("presentation-pause");
   const fullscreenButton = document.getElementById("fullscreen-button");
+  const speedCard = document.getElementById("speed-card");
+  const speedCode = document.getElementById("speed-code");
+  const speedTitle = document.getElementById("speed-title");
   const verificationRows = document.getElementById("verification-rows");
   const verificationStatus = document.getElementById("verification-status");
   const logBody = document.getElementById("log-rows");
   const logEmpty = document.getElementById("log-empty");
   const logMessage = document.getElementById("log-message");
   const storageKey = "sixpack-sil-tests-v1";
+  const COURSE_MIN_SPEED_MPS = 1;
   const keys = Object.keys(window.SixPackState.limits);
   const fieldMeta = {
     airspeed: ["Velocidad indicada", "kt"], pitch: ["Cabeceo", "°"], roll: ["Alabeo", "°"],
@@ -69,6 +73,11 @@
     connect: "usb-connect", disconnect: "usb-disconnect", connection: "usb-connection",
     altitude: "usb-altitude-mode", barometer: "usb-bmp-status", imu: "usb-imu-status"
   }).map(([key, id]) => [key, document.getElementById(id)]));
+  const gpsUi = Object.fromEntries(Object.entries({
+    panel: "usb-gps", status: "usb-gps-fix", latitude: "gps-latitude", longitude: "gps-longitude",
+    altitude: "gps-altitude", speed: "gps-speed", utc: "gps-utc", satellites: "gps-satellites", hdop: "gps-hdop",
+    course: "gps-course", needle: "gps-needle", courseNote: "gps-course-note", diagnostics: "gps-diagnostics"
+  }).map(([key, id]) => [key, document.getElementById(id)]));
   const silSections = ["sil-controls", "sil-verification", "sil-log"].map(id => document.getElementById(id));
   const usbNotes = ["usb-asi-note", "usb-hi-note"].map(id => document.getElementById(id));
   const usbTelemetry = window.SixPackUsbTelemetry.createTelemetry();
@@ -81,10 +90,9 @@
 
   // Esta función es el único punto de entrada de datos para el tablero.
   function acceptSnapshot(snapshot) {
-    const signature = keys.map(key => {
-      const field = snapshot.fields[key];
-      return `${key}:${field.valid}:${field.value}:${field.reason || field.error}`;
-    }).concat(snapshot.source).join("|");
+    const signature = Object.entries(snapshot.fields)
+      .map(([key, field]) => `${key}:${field.valid}:${field.value}:${field.reason || field.error}`)
+      .concat(snapshot.source).join("|");
     targetSnapshot = snapshot;
     if (signature === targetSignature) return;
     targetSignature = signature;
@@ -143,8 +151,7 @@
     snapNextFrame = false;
     let moving = false;
     const display = {};
-    for (const key of keys) {
-      const target = targetSnapshot.fields[key];
+    for (const [key, target] of Object.entries(targetSnapshot.fields)) {
       if (!target.valid) {
         display[key] = target;
         continue;
@@ -215,7 +222,7 @@
     dynamicPause.disabled = dynamic.state !== "playing";
     sourceLabel.textContent = usbMode ? "FUENTE: USB CDC" : dynamic.state === "idle" ? "FUENTE: MANUAL" : "FUENTE: SECUENCIA DINÁMICA";
     topbarSource.textContent = usbMode ? "USB EN VIVO" : dynamic.state === "idle" ? "ENTRADA MANUAL" : "SECUENCIA DINÁMICA";
-    topbarRate.textContent = usbMode ? "CDC · 20 Hz NOMINALES" : "MUESTREO 10 Hz";
+    topbarRate.textContent = usbMode ? "CDC · 20/10 Hz NOMINALES" : "MUESTREO 10 Hz";
     presentationPause.hidden = !presentation || usbMode || !["playing", "paused"].includes(dynamic.state);
     presentationPause.textContent = dynamic.state === "playing" ? "Pausar" : "Continuar";
     updateScenarioButtons();
@@ -232,6 +239,36 @@
     usbUi.disconnect.disabled = state !== "connected";
     usbUi.silButton.disabled = busy;
     updateText(usbUi.connection, message);
+  }
+
+  function renderGps(gps) {
+    const fix = gps?.fix;
+    const hasPosition = fix?.latitudeDeg != null;
+    const fixed = (value, digits, unit = "") => value == null ? "—" : `${value.toFixed(digits)}${unit}`;
+    updateText(gpsUi.status, !gps ? "Sin trama GPS reciente" : !gps.protocol ? "UART · sin navegación reciente"
+      : `${gps.protocol} · ${hasPosition ? "Posición válida" : "Sin posición"}`);
+    gpsUi.status.classList.toggle("has-fix", hasPosition);
+    updateText(gpsUi.latitude, fixed(fix?.latitudeDeg, 7, "°"));
+    updateText(gpsUi.longitude, fixed(fix?.longitudeDeg, 7, "°"));
+    updateText(gpsUi.altitude, fixed(fix?.altitudeMslM, 2, " m"));
+    updateText(gpsUi.speed, fixed(fix?.speedMps, 2, " m/s"));
+    updateText(gpsUi.utc, fix?.utcMs == null ? "—" : new Date(fix.utcMs).toISOString().slice(11, 23));
+    updateText(gpsUi.satellites, fix?.satellites == null ? "—" : String(fix.satellites));
+    updateText(gpsUi.hdop, fixed(fix?.hdop, 2));
+
+    const speed = fix?.speedMps;
+    const course = speed >= COURSE_MIN_SPEED_MPS ? fix.courseDeg : null;
+    gpsUi.needle.hidden = course == null;
+    if (course != null) gpsUi.needle.setAttribute("style", `transform: rotate(${course}deg)`);
+    updateText(gpsUi.course, course == null ? "—" : `${((Math.round(course * 10) % 3600) / 10).toFixed(1)}°`);
+    updateText(gpsUi.courseNote, course != null ? "Norte verdadero" : speed != null && speed < COURSE_MIN_SPEED_MPS
+      ? `Velocidad inferior a ${COURSE_MIN_SPEED_MPS} m/s` : "Curso sin determinar");
+
+    const link = gps?.diagnostics;
+    gpsUi.diagnostics.hidden = !link;
+    if (link) {
+      updateText(gpsUi.diagnostics, `${link.baud} bit/s · RX ${link.receivedBytes} B · UART ${link.uartErrors} errores / ${link.lostBytes} descartados · Tramas erróneas ${link.badPackets} · Descartes USB ${link.usbDrops}`);
+    }
   }
 
   function refreshUsb() {
@@ -251,7 +288,10 @@
     }[usbState];
     updateText(status, dataStatus);
     status.classList.toggle("status-error", !ready);
-    if (!presentation) usbCharts.render(snapshot, now);
+    if (!presentation) {
+      renderGps(snapshot.gps);
+      usbCharts.render(snapshot, now);
+    }
   }
 
   function receiveUsbLine(line) {
@@ -308,7 +348,10 @@
     usbMode = useUsb;
     usbUi.silButton.setAttribute("aria-pressed", String(!useUsb));
     usbUi.usbButton.setAttribute("aria-pressed", String(useUsb));
-    usbUi.controls.hidden = usbUi.charts.hidden = !useUsb;
+    usbUi.controls.hidden = usbUi.charts.hidden = gpsUi.panel.hidden = !useUsb;
+    updateText(speedCode, useUsb ? "GS" : "ASI");
+    updateText(speedTitle, useUsb ? "VELOCIDAD SOBRE EL SUELO" : "VELOCIDAD AÉREA");
+    speedCard.setAttribute("aria-label", useUsb ? "Velocidad sobre el suelo" : "Indicador de velocidad aérea");
     for (const section of silSections) section.hidden = useUsb;
     for (const note of usbNotes) note.hidden = !useUsb;
     updateDynamicUi();

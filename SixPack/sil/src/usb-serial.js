@@ -8,10 +8,11 @@ window.SixPackUsbSerial = (() => {
     return typeof window.navigator?.serial?.requestPort === "function";
   }
 
-  async function sendCommand(port, command) {
+  async function setTelemetryStreaming(port, enabled) {
+    const action = enabled ? "ON" : "OFF";
     const writer = port.writable.getWriter();
     try {
-      await writer.write(new TextEncoder().encode(`${command}\n`));
+      await writer.write(new TextEncoder().encode(`IMU ${action}\nGPS ${action}\n`));
     } finally {
       writer.releaseLock();
     }
@@ -63,7 +64,7 @@ window.SixPackUsbSerial = (() => {
         await port.open({ baudRate: 115200 });
         try {
           await port.setSignals({ dataTerminalReady: true });
-          await sendCommand(port, "IMU ON");
+          await setTelemetryStreaming(port, true);
         } catch (error) {
           await port.close().catch(() => {});
           throw error;
@@ -124,7 +125,7 @@ window.SixPackUsbSerial = (() => {
 
     async #close(session, notifyDevice) {
       try {
-        if (notifyDevice && session.port.writable) await sendCommand(session.port, "IMU OFF");
+        if (notifyDevice && session.port.writable) await setTelemetryStreaming(session.port, false);
       } finally {
         try {
           await session.reader?.cancel().catch(() => {});

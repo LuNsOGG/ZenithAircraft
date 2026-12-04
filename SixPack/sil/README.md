@@ -20,20 +20,30 @@ queda pausada y se puede continuar.
 
 | Instrumento | Fuente en USB |
 |---|---|
-| Anemómetro | Sin señal hasta integrar el ASPD-4525 |
+| Velocidad | Velocidad sobre el suelo (GS) del BZ-251 en nudos. El anemómetro (ASI) del simulador representa velocidad aérea |
 | Horizonte artificial | Actitud estimada con acelerómetro y giroscopio BMI160. Montaje Y+ hacia proa y Z+ hacia arriba |
 | Altímetro | BMP388 en pies. Selección entre altitud barométrica estándar y altura relativa al cero de la placa |
 | Coordinador de virajes | Tasa de guiñada estimada con BMI160 y bola aproximada a partir de la fuerza específica lateral. Suavizado con constantes de tiempo de 0,30 s y 0,45 s, respectivamente |
-| Indicador de rumbo | Guiñada relativa en grados, inicializada por sesión o al recuperar la actitud. Puede derivar con el tiempo |
+| Indicador de rumbo | Guiñada relativa del BMI160, inicializada por sesión o al recuperar la actitud. Puede derivar con el tiempo |
 | Variómetro | Pendiente de la altitud barométrica en una ventana de hasta 2,5 s y suavizado con constante de tiempo de 0,60 s. Se muestra en ft/min y conserva su referencia al alternar el altímetro |
 
-Las gráficas muestran 30 s de recepción de ambas alturas (escalas verticales
-independientes), velocidad vertical, aceleración y giro en los ejes nativos
-del BMI160. Las tramas caducadas o inválidas y los ejes saturados dejan huecos.
-Los comandos `IMU ON` y `IMU OFF` habilitan y deshabilitan las tramas de IMU del
-CDC. El panel usa [Web Serial](https://developer.chrome.com/docs/capabilities/serial/)
-y el [protocolo de alturas](../../Zenith/tools/altitude_monitor/README.md#protocolo)
-y [de IMU](../../Zenith/tools/bmi160_monitor/README.md#tramas-bmi160-v1) existentes.
+El panel GPS muestra posición, altitud GNSS sobre el nivel medio del mar,
+velocidad en m/s, hora UTC, satélites usados y HDOP según la validez de cada
+campo. El dial separado muestra **curso sobre el suelo respecto al norte
+verdadero** desde 1 m/s, cuando el receptor entrega curso válido. El
+magnetómetro QMC5883 queda pendiente mientras sus líneas I²C estén libres.
+El altímetro y el variómetro conservan el BMP388 como fuente.
+
+Las gráficas muestran 30 s de recepción: alturas barométricas (escalas
+verticales independientes), velocidad vertical, aceleración y giro del BMI160,
+velocidad sobre el suelo y altitud GNSS. Las tramas caducadas o inválidas y los
+ejes saturados dejan huecos. SixPack envía `IMU ON` y `GPS ON` al conectar,
+y `IMU OFF` y `GPS OFF` al desconectar. Por el mismo puerto CDC llegan BMP388
+e IMU a hasta 20 Hz nominales y GPS a hasta 10 Hz nominales. El panel usa
+[Web Serial](https://developer.chrome.com/docs/capabilities/serial/) y los
+protocolos de [alturas](../../Zenith/tools/altitude_monitor/README.md#protocolo),
+[IMU](../../Zenith/tools/bmi160_monitor/README.md#tramas-bmi160-v1) y
+[GPS](../../Zenith/tools/gps_monitor/README.md#firmware-y-uso-por-sixpack).
 
 ## Pruebas de desarrollo
 

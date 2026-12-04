@@ -32,6 +32,8 @@ target_sources(${PROJECT_NAME} PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/application.c
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/bmi160.c
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/bmp388.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/bz251.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/usart2.c
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/barometric_altitude.c
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/i2c1.c
   ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/sd_logger.c

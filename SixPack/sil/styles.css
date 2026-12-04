@@ -77,6 +77,7 @@ body::before {
   box-shadow: 0 14px 28px rgba(0, 0, 0, .16), inset 0 1px 0 rgba(255,255,255,.045);
 }
 .card-heading { display: flex; align-items: center; gap: 8px; height: 41px; padding: 0 14px; color: #c8c9c4; font-size: 10px; font-weight: 800; letter-spacing: .11em; border-bottom: 1px solid #596064; white-space: nowrap; }
+#speed-title { white-space: normal; }
 .instrument-code { color: #e5e0d4; border: 1px solid #8a8c87; background: #52585a; padding: 3px 5px; border-radius: 3px; letter-spacing: .05em; }
 .gauge { display: block; width: min(100%, 335px); height: auto; aspect-ratio: 1; margin: 0 auto; }
 .board-note { margin: 14px 0; color: #aeb3b1; font-size: 11px; }
@@ -91,6 +92,32 @@ body::before {
 .usb-chart output { display: block; min-height: 18px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .usb-chart output span { display: inline-block; margin-right: 12px; }
 .usb-chart canvas { display: block; width: 100%; height: 125px; }
+
+.usb-gps { margin-top: 20px; padding: 16px; border: 1px solid #546266; border-radius: 10px; background: #252b2e; }
+.gps-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.gps-heading h2 { margin: 0; font-size: 20px; font-weight: 650; }
+.gps-status { color: #dfd0b3; font-size: 12px; }
+.gps-status.has-fix { color: #80d8ce; }
+.gps-layout { display: grid; grid-template-columns: minmax(0, 1fr) 168px; gap: 15px; margin-top: 14px; }
+.gps-readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 14px 12px; margin: 0; }
+.gps-readings dt, .gps-course-note, .gps-diagnostics { color: #bbc6c5; font-size: 11px; }
+.gps-readings dd, .gps-bearing { margin: 3px 0 0; color: #f0eee4; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.gps-course { border-left: 1px solid #546266; padding-left: 12px; text-align: center; }
+.gps-course h3 { margin: 0; font-size: 13px; font-weight: 650; }
+.gps-course-note { margin: 3px 0 0; }
+.gps-dial { position: relative; width: 88px; height: 88px; margin: 9px auto 7px; border: 1px solid #687c81; border-radius: 50%; background: #191f21; color: #c2cecc; font-size: 9px; font-weight: 700; }
+.gps-dial span { position: absolute; }
+.gps-north, .gps-south { left: 50%; transform: translateX(-50%); }
+.gps-east, .gps-west { top: 50%; transform: translateY(-50%); }
+.gps-north { top: 4px; color: #f0eee4; }
+.gps-south { bottom: 4px; }
+.gps-east { right: 5px; }
+.gps-west { left: 5px; }
+.gps-dial::after { content: ""; position: absolute; inset: calc(50% - 2px); background: #c2cecc; border-radius: 50%; }
+.gps-needle { inset: 0; }
+.gps-needle::before { content: ""; position: absolute; top: 20%; left: calc(50% - 1px); width: 2px; height: 30%; background: #80d8ce; }
+.gps-needle::after { content: ""; position: absolute; top: 18%; left: calc(50% - 4px); border: 4px solid transparent; border-top: 0; border-bottom: 7px solid #80d8ce; }
+.gps-diagnostics { margin: 12px 0 0; padding-top: 9px; border-top: 1px solid #546266; line-height: 1.4; }
 
 .control-panel {
   position: sticky;
@@ -188,7 +215,7 @@ body::before {
 .check-fail { color: #ffc69e; font-weight: 700; }
 .presentation-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .presentation-actions button { padding: 9px 11px; }
-body.presentation .control-panel, body.presentation .test-log, body.presentation .verification-panel, body.presentation .board-note, body.presentation .usb-charts { display: none; }
+body.presentation .control-panel, body.presentation .test-log, body.presentation .verification-panel, body.presentation .board-note, body.presentation .usb-charts, body.presentation .usb-gps { display: none; }
 body.presentation .app-shell { max-width: none; }
 body.presentation .workspace { grid-template-columns: 1fr; padding-top: 12px; }
 body.presentation .section-heading { margin-bottom: 10px; }
@@ -212,6 +239,8 @@ body.presentation .section-heading .eyebrow { display: none; }
 }
 @media (max-width: 680px) {
   .usb-chart-grid { grid-template-columns: 1fr; }
+  .gps-layout { grid-template-columns: 1fr; }
+  .gps-course { border-left: 0; border-top: 1px solid #546266; padding: 10px 0 0; }
   .app-shell { padding-left: 12px; padding-right: 12px; }
   .topbar { flex-wrap: wrap; padding: 10px 0; }
   .presentation-actions { margin-left: auto; }

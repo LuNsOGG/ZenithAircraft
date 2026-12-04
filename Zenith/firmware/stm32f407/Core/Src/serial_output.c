@@ -2,8 +2,10 @@
 #include "application.h"
 #include "barometric_altitude.h"
 #include "bmi160.h"
+#include "bz251.h"
 #include "main.h"
 #include "sd_export.h"
+#include "usart2.h"
 
 #include "stm32f4xx.h"
 #include "tusb.h"
@@ -12,6 +14,7 @@
 #include <string.h>
 
 #define TELEMETRY_PERIOD_US 50000U
+#define GPS_TELEMETRY_PERIOD_US 100000U
 #define COMMAND_LIMIT 32U
 #define TELEMETRY_FRAME_BYTES 512U
 
@@ -23,15 +26,18 @@ volatile uint32_t g_usb_irq_count;
 volatile uint32_t g_usb_frame_count;
 volatile uint32_t g_usb_drop_count;
 volatile uint32_t g_usb_imu_drop_count;
+volatile uint32_t g_usb_gps_drop_count;
 volatile uint32_t g_usb_zero_count;
 volatile uint32_t g_usb_command_error_count;
 
 static uint32_t last_tx_us;
+static uint32_t last_gps_tx_us;
 static uint32_t sequence;
 static uint32_t command_length;
 static uint32_t command_overflow;
 static char command[COMMAND_LIMIT];
 static bool imu_streaming;
+static bool gps_streaming;
 
 /* Private development VID/PID, not a production USB identity. */
 static const tusb_desc_device_t device_descriptor = {
@@ -88,6 +94,7 @@ void tud_cdc_line_state_cb(uint8_t interface, bool dtr, bool rts)
     (void)rts;
     if (!dtr) {
         imu_streaming = false;
+        gps_streaming = false;
     }
 }
 
@@ -101,11 +108,12 @@ void SerialOutput_Init(void)
 {
     g_usb_ready = g_usb_error = g_usb_mounted = g_usb_connected = 0U;
     g_usb_irq_count = g_usb_frame_count = g_usb_drop_count = 0U;
-    g_usb_imu_drop_count = 0U;
+    g_usb_imu_drop_count = g_usb_gps_drop_count = 0U;
     g_usb_zero_count = g_usb_command_error_count = 0U;
     sequence = command_length = command_overflow = 0U;
     imu_streaming = false;
-    last_tx_us = Platform_TimeUs();
+    gps_streaming = false;
+    last_gps_tx_us = last_tx_us = Platform_TimeUs();
     g_usb_error = Platform_USB_Init();
     if (g_usb_error != 0U) return; /* Acquisition still runs if USB clock fails. */
     NVIC_SetPriority(OTG_FS_IRQn, 10U); /* Below sensor EXTI0 (8), above TIM2 (15). */
@@ -134,6 +142,10 @@ static void ReceiveCommands(void)
                 imu_streaming = g_usb_connected != 0U;
             } else if (strcmp(command, "IMU OFF") == 0) {
                 imu_streaming = false;
+            } else if (strcmp(command, "GPS ON") == 0) {
+                gps_streaming = g_usb_connected != 0U;
+            } else if (strcmp(command, "GPS OFF") == 0) {
+                gps_streaming = false;
             } else if (!SdExport_Request(command)) {
                 ++g_usb_command_error_count;
             }
@@ -203,6 +215,33 @@ static void SendBmi160(char *line, size_t capacity)
     }
 }
 
+static void SendGps(void)
+{
+    const bz251_fix_t fix = g_bz251_fix;
+    const usart2_status_t uart = g_usart2_status;
+    const int32_t age_ms = Bz251_AgeMs(&fix, g_tim2_irq_count);
+    const bool fresh = age_ms >= 0;
+    char line[TELEMETRY_FRAME_BYTES];
+    const int length = snprintf(line, sizeof line,
+        "{\"gps\":1,\"seq\":%lu,\"ms\":%lu,\"age_ms\":%ld,\"proto\":%u,\"valid\":%u,"
+        "\"lat_e7\":%ld,\"lon_e7\":%ld,\"alt_msl_mm\":%ld,\"speed_mm_s\":%lu,"
+        "\"cog_e5\":%lu,\"sv\":%u,\"hdop_centi\":%u,\"utc_ms\":%lu,\"baud\":%lu,"
+        "\"rx\":%lu,\"uart_err\":%lu,\"rx_lost\":%lu,\"bad\":%lu,\"drops\":%lu}\n",
+        (unsigned long)fix.sequence, (unsigned long)fix.time_ms, (long)age_ms,
+        fresh ? (unsigned)fix.protocol : 0U, fresh ? (unsigned)fix.valid : 0U,
+        (long)fix.latitude_e7, (long)fix.longitude_e7, (long)fix.altitude_msl_mm,
+        (unsigned long)fix.ground_speed_mm_s, (unsigned long)fix.course_e5,
+        (unsigned)fix.satellites, (unsigned)fix.hdop_centi, (unsigned long)fix.utc_ms,
+        (unsigned long)g_bz251_status.baud, (unsigned long)uart.bytes,
+        (unsigned long)uart.errors, (unsigned long)uart.dropped,
+        (unsigned long)g_bz251_status.bad_packets, (unsigned long)g_usb_gps_drop_count);
+    /* Keep room in the FIFO for the next barometer and IMU frames. */
+    if (length <= 0 || tud_cdc_write_available() < (uint32_t)length + TELEMETRY_FRAME_BYTES ||
+        !SendTelemetry(line, length, sizeof line)) {
+        ++g_usb_gps_drop_count;
+    }
+}
+
 void SerialOutput_Poll(void)
 {
     if (g_usb_ready == 0U) return;
@@ -211,10 +250,19 @@ void SerialOutput_Poll(void)
     g_usb_connected = tud_cdc_connected() ? 1U : 0U;
     if (g_usb_connected == 0U) {
         imu_streaming = false;
+        gps_streaming = false;
     }
     ReceiveCommands();
     const uint32_t now = Platform_TimeUs();
-    if ((uint32_t)(now - last_tx_us) < TELEMETRY_PERIOD_US) return;
+    const uint32_t since_legacy_us = now - last_tx_us;
+    if (since_legacy_us < TELEMETRY_PERIOD_US) {
+        if (gps_streaming && since_legacy_us >= TELEMETRY_PERIOD_US / 2U &&
+            (uint32_t)(now - last_gps_tx_us) >= GPS_TELEMETRY_PERIOD_US) {
+            last_gps_tx_us = now;
+            SendGps();
+        }
+        return;
+    }
     last_tx_us = now;
     if (g_usb_connected == 0U) return;
     const uint32_t rel_ok = g_baro_valid != 0U && g_baro_reference_ready != 0U;

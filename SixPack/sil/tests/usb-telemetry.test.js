@@ -15,6 +15,10 @@ const barometer = changes => ({ v: 1, seq: 5, ms: 1000, p: 84000, t: 26.1, rel: 
   drops: 0, err: 0, overruns: 0, zero: 0, ...changes });
 const imu = changes => ({ imu: 1, seq: 15, ms: 1000, age_ms: 5, ok: 1, sat: 0, addr: 0x69,
   id: 0xd1, state: 2, err: 0, errors: 0, drops: 0, a_mm_s2: [0, 0, 9807], g_mdps: [0, 0, 0], ...changes });
+const gps = changes => ({ gps: 1, seq: 8, ms: 1000, age_ms: 20, proto: 2, valid: 127,
+  lat_e7: 195000000, lon_e7: -992500000, alt_msl_mm: -12345, speed_mm_s: 5144, cog_e5: 8810000,
+  sv: 9, hdop_centi: 82, utc_ms: 55800250, baud: 230400, rx: 1200, uart_err: 0, rx_lost: 0, bad: 1,
+  drops: 0, ...changes });
 const invalidImu = changes => imu({ ok: 0, age_ms: 0, sat: 0, a_mm_s2: null, g_mdps: null, ...changes });
 const invalidBarometer = changes => barometer({ rel_ok: 0, asl_ok: 0, p: 0, t: 0, ...changes });
 const line = frame => JSON.stringify(frame);
@@ -34,17 +38,53 @@ function near(actual, expected, tolerance = 0.001) {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} ≈ ${expected}`);
 }
 
-test("decodes fragmented mixed BMP388, BMI160 and SD traffic", () => {
+test("decodes fragmented mixed BMP388, BMI160, GPS and SD traffic", () => {
   const decoder = createDecoder();
-  const bytes = Buffer.from(`${line(barometer())}\n${line({ sd: 1, type: "end" })}\n${line(imu())}\r\n`);
+  const bytes = Buffer.from(`${line(barometer())}\n${line({ sd: 1, type: "end" })}\n${line(imu())}\r\n${line(gps())}\n`);
   assert.equal(decoder.feed(bytes.subarray(0, 60)).length, 0);
-  const [bmp388, bmi160] = decoder.feed(bytes.subarray(60));
+  const [bmp388, bmi160, gnss] = decoder.feed(bytes.subarray(60));
   assert.equal(bmp388.kind, "bmp388");
   assert.equal(bmp388.rel, -2);
   assert.equal(bmi160.kind, "bmi160");
   assert.equal(bmi160.age_ms, 5);
   assert.equal(bmi160.a_mm_s2[2], 9807);
+  assert.equal(gnss.kind, "gps");
+  assert.equal(gnss.fix.latitudeDeg, 19.5);
+  assert.equal(gnss.fix.longitudeDeg, -99.25);
+  assert.equal(gnss.fix.altitudeMslM, -12.345);
+  assert.equal(gnss.fix.courseDeg, 88.1);
+  assert.equal(gnss.fix.hdop, .82);
   assert.equal(decoder.errors, 0);
+});
+
+test("GPS validity, repeated solutions and expired data leave airspeed and heading independent", () => {
+  const decoder = createDecoder();
+  for (const malformed of [gps({ gps: 2 }), gps({ valid: 4 }), gps({ age_ms: 2500 }), gps({ proto: 0 }),
+    gps({ lon_e7: 1800000001 }), gps({ cog_e5: 36000000 })]) {
+    assert.equal(decoder.decodeLine(line(malformed)), null);
+  }
+
+  const { ingest, telemetry } = setup();
+  ingest(gps({ lat_e7: 0, lon_e7: 0 }), 100);
+  let snapshot = telemetry.read(100);
+  near(snapshot.fields.groundSpeed.value, 5.144 * 3600 / 1852);
+  assert.equal(snapshot.fields.airspeed.valid, false);
+  assert.equal(snapshot.fields.heading.valid, false);
+  assert.equal(snapshot.gps.fix.latitudeDeg, 0);
+  ingest(gps(), 2510);
+  snapshot = telemetry.read(2580);
+  assert.equal(snapshot.fields.groundSpeed.valid, false);
+  assert.equal(snapshot.gps.fix, null);
+  assert.equal(snapshot.gps.diagnostics.badPackets, 1);
+
+  ingest(gps({ seq: 9, ms: 3500, proto: 1, valid: 16, sv: 0, speed_mm_s: -1 }), 2600);
+  snapshot = telemetry.read(2600);
+  assert.equal(snapshot.gps.fix.satellites, 0);
+  assert.equal(snapshot.gps.fix.speedMps, null);
+  assert.equal(snapshot.fields.groundSpeed.valid, false);
+  assert.equal(telemetry.read(5100).gps, null);
+  ingest(gps({ seq: 10, ms: 3600, proto: 0, valid: 0, age_ms: -1 }), 5200);
+  assert.equal(telemetry.read(5200).gps.fix, null);
 });
 
 test("rejects unsupported versions and incoherent payloads, recovers after oversized lines", () => {

@@ -116,17 +116,18 @@ window.SixPackInstruments = (() => {
     text(ctx, signalLost ? "Revise la fuente" : "Revise la entrada", 150, 195, 11, C.muted, 500);
   }
 
-  function drawASI(ctx, v) {
-    face(ctx, "AIRSPEED");
-    for (let speed = 0; speed <= 240; speed += 10) {
-      const angle = (135 + speed / 240 * 270) * Math.PI / 180;
-      const major = speed % 40 === 0;
+  function drawSpeed(ctx, value, groundSpeed = false) {
+    const limit = groundSpeed ? 120 : 240;
+    face(ctx, groundSpeed ? "GROUND SPEED" : "AIRSPEED");
+    for (let step = 0; step <= 24; step += 1) {
+      const angle = (135 + step / 24 * 270) * Math.PI / 180;
+      const major = step % 4 === 0;
       tick(ctx, angle, major ? 102 : 108, 116, major ? C.ink : C.muted, major ? 2.4 : 1);
-      if (major) at(ctx, angle, 82, speed, 13);
+      if (major) at(ctx, angle, 82, step * (limit / 24), 13);
     }
     text(ctx, "KT", 150, 106, 11, C.muted, 700);
-    needle(ctx, (135 + v / 240 * 270) * Math.PI / 180);
-    readout(ctx, v.toFixed(0), "kt");
+    needle(ctx, (135 + Math.min(value, limit) / limit * 270) * Math.PI / 180);
+    readout(ctx, value.toFixed(groundSpeed ? 1 : 0), "kt");
   }
 
   function drawAI(ctx, pitch, roll) {
@@ -307,17 +308,23 @@ window.SixPackInstruments = (() => {
   }
 
   const definitions = {
-    asi: { keys: ["airspeed"], draw: (ctx, f) => drawASI(ctx, f.airspeed.value), describe: f => `${f.airspeed.value} nudos` },
+    asi: { keys: ["airspeed"], draw: (ctx, f) => drawSpeed(ctx, f.airspeed.value), describe: f => `${f.airspeed.value} nudos` },
     ai: { keys: ["pitch", "roll"], draw: (ctx, f) => drawAI(ctx, f.pitch.value, f.roll.value), describe: f => `cabeceo ${f.pitch.value} grados, alabeo ${f.roll.value} grados` },
     alt: { keys: ["altitude"], draw: (ctx, f) => drawALT(ctx, f.altitude.value), describe: f => `${f.altitude.value} pies` },
     tc: { keys: ["turnRate", "slip"], draw: (ctx, f) => drawTC(ctx, f.turnRate.value, f.slip.value), describe: f => `viraje ${f.turnRate.value} grados por segundo, deslizamiento ${f.slip.value}` },
     hi: { keys: ["heading"], draw: (ctx, f, relative) => drawHI(ctx, f.heading.value, relative), describe: (f, relative) => `${relative ? "guiñada relativa" : "rumbo"} ${f.heading.value.toFixed(1)} grados` },
     vsi: { keys: ["verticalSpeed"], draw: (ctx, f) => drawVSI(ctx, f.verticalSpeed.value), describe: f => `${f.verticalSpeed.value} pies por minuto` }
   };
+  const groundSpeedIndicator = {
+    keys: ["groundSpeed"],
+    draw: (ctx, f) => drawSpeed(ctx, f.groundSpeed.value, true),
+    describe: f => `${f.groundSpeed.value.toFixed(1)} nudos`
+  };
 
   function renderAll(canvases, fields, source) {
     const relative = source === "usb";
-    for (const [name, definition] of Object.entries(definitions)) {
+    for (const name of Object.keys(definitions)) {
+      const definition = name === "asi" && relative ? groundSpeedIndicator : definitions[name];
       const canvas = canvases[name];
       const ctx = prepare(canvas);
       if (definition.keys.every(key => fields[key].valid)) {

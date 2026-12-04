@@ -34,6 +34,11 @@ Errores: 0 ninguno, 1 timeout HSE, 2 timeout al detener PLL, 3 timeout al arranc
 PLL, 4 fallo al inicializar TinyUSB. Un fallo inicial de reloj USB deja continuar
 la adquisición BMP388; no cambia silenciosamente a HSI para el USB.
 
+El [monitor del BZ-251](../../../tools/gps_monitor/README.md) habilita las
+tramas `"gps":1` con `GPS ON`. El envío GPS usa un turno entre las tramas
+periódicas de altitud e IMU y reserva 512 bytes libres para ambas. El contador
+`g_usb_gps_drop_count` registra publicaciones GPS omitidas.
+
 ## Alimentación y carga verificadas en esta sesión
 
 El usuario confirmó alimentación de la placa por USB-C, y únicamente SWDIO,

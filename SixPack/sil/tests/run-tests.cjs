@@ -237,7 +237,7 @@ async function run() {
     const broken = harness({ storage: [["sixpack-sil-tests-v1", "registro dañado"]] });
     await broken.ids["record-button"].click(); assert.equal(broken.storage.get("sixpack-sil-tests-v1"), "registro dañado");
   });
-  await check("USB dibuja ambos sensores, caduca las lecturas y conserva el SIL", async () => {
+  await check("USB dibuja BMP388, BMI160 y GPS, caduca las lecturas y conserva el SIL", async () => {
     const usb = {};
     const h = harness({ usb });
     await h.ids["dynamic-start"].click();
@@ -245,7 +245,9 @@ async function run() {
     await h.ids["mode-usb"].click();
     assert.equal(h.ids["dynamic-status"].textContent, "En pausa");
     assert.equal(h.ids["usb-charts"].hidden, false);
+    assert.equal(h.ids["usb-gps"].hidden, false);
     assert.equal(h.ids["sil-controls"].hidden, true);
+    assert.equal(h.ids["speed-code"].textContent, "GS");
     assert.equal(h.drawn.airspeed.valid, false);
     await h.ids["usb-connect"].click();
     assert.equal(usb.opened, true);
@@ -268,6 +270,25 @@ async function run() {
     assert.match(h.ids["gauge-hi"].getAttribute("aria-label"), /guiñada relativa/);
     assert.equal(h.ids["usb-accel-values"].children[2].textContent, "Z 9.7");
 
+    const gps = { gps: 1, seq: 5, ms: 584750, age_ms: 20, proto: 2, valid: 95,
+      lat_e7: 0, lon_e7: 0, alt_msl_mm: 1610000, speed_mm_s: 2000, cog_e5: 9200000,
+      sv: 9, hdop_centi: 0, utc_ms: 0, baud: 230400, rx: 4472, uart_err: 0, rx_lost: 0, bad: 0, drops: 0 };
+    usb.onLine(JSON.stringify(gps));
+    h.advance(10);
+    assert.equal(h.drawn.airspeed.valid, false);
+    assert.ok(Math.abs(h.drawn.groundSpeed.value - 3.8877) < .001);
+    assert.equal(h.ids["gps-course"].textContent, "92.0°");
+    assert.equal(h.ids["gps-needle"].hidden, false);
+    assert.equal(h.ids["gps-utc"].textContent, "00:00:00.000");
+    assert.equal(h.ids["gps-hdop"].textContent, "—");
+    assert.equal(h.ids["usb-gps-speed-values"].children[0].textContent, "GS 2.0");
+    assert.ok(h.drawn.altitude.value < 5100);
+    usb.onLine(JSON.stringify({ ...gps, seq: 6, ms: 584850, speed_mm_s: 0 }));
+    h.advance(10);
+    assert.equal(h.drawn.groundSpeed.value, 0);
+    assert.equal(h.ids["gps-needle"].hidden, true);
+    assert.equal(h.ids["gps-course-note"].textContent, "Velocidad inferior a 1 m/s");
+
     h.ids["usb-altitude-mode"].value = "rel";
     await h.ids["usb-altitude-mode"].dispatch("change");
     h.flush();
@@ -277,10 +298,16 @@ async function run() {
     assert.equal(h.drawn.altitude.valid, false);
     assert.equal(h.drawn.pitch.valid, false);
     assert.equal(h.ids["usb-accel-values"].children[2].textContent, "Z —");
+    assert.equal(h.drawn.groundSpeed.valid, true);
+    h.advance(2000);
+    assert.equal(h.drawn.groundSpeed.valid, false);
+    assert.equal(h.ids["gps-latitude"].textContent, "—");
     await h.ids["mode-sil"].click();
     h.flush();
     assert.equal(usb.opened, false);
     assert.equal(h.ids["sil-controls"].hidden, false);
+    assert.equal(h.ids["usb-gps"].hidden, true);
+    assert.equal(h.ids["speed-code"].textContent, "ASI");
     assert.equal(h.ids["topbar-source"].textContent, "SECUENCIA DINÁMICA");
     assert.equal(h.drawn.airspeed.valid, true);
   });

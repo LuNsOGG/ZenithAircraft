@@ -12,7 +12,9 @@ window.SixPackUsbCharts = (() => {
       ["altitude", ["Relativa", "Estándar"], 2, true],
       ["vsi", ["VSI"], 100, false],
       ["accel", ["X", "Y", "Z"], 10, false],
-      ["gyro", ["X", "Y", "Z"], 10, false]
+      ["gyro", ["X", "Y", "Z"], 10, false],
+      ["gps-speed", ["GS"], 2, false],
+      ["gps-altitude", ["GNSS"], 2, false]
     ]) {
       const canvas = document.getElementById(`usb-${name}-chart`);
       const output = document.getElementById(`usb-${name}-values`);
@@ -26,6 +28,9 @@ window.SixPackUsbCharts = (() => {
       } else if (kind === "bmi160") {
         recordPoint(charts.accel, now, imuValues(snapshot.bmi160, "a_mm_s2", 0));
         recordPoint(charts.gyro, now, imuValues(snapshot.bmi160, "g_mdps", 3));
+      } else if (kind === "gps") {
+        recordPoint(charts["gps-speed"], now, [snapshot.gps?.fix?.speedMps]);
+        recordPoint(charts["gps-altitude"], now, [snapshot.gps?.fix?.altitudeMslM]);
       }
     }
 
@@ -34,7 +39,9 @@ window.SixPackUsbCharts = (() => {
         altitude: altitudeValues(snapshot.bmp388),
         vsi: [verticalSpeed(snapshot)],
         accel: imuValues(snapshot.bmi160, "a_mm_s2", 0),
-        gyro: imuValues(snapshot.bmi160, "g_mdps", 3)
+        gyro: imuValues(snapshot.bmi160, "g_mdps", 3),
+        "gps-speed": [snapshot.gps?.fix?.speedMps],
+        "gps-altitude": [snapshot.gps?.fix?.altitudeMslM]
       };
       for (const [name, chart] of Object.entries(charts)) {
         updateLegend(chart, values[name]);

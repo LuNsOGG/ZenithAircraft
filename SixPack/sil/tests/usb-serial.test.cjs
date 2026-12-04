@@ -10,6 +10,8 @@ const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../src/usb-serial.js"), "utf8");
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const startStreams = "IMU ON\nGPS ON\n";
+const stopStreams = "IMU OFF\nGPS OFF\n";
 
 function fakePort({ failWrite } = {}) {
   let input;
@@ -72,20 +74,21 @@ test("El selector, la señal DTR y los comandos siguen el protocolo de Zenith", 
   await usb.source.connect();
   await usb.source.connect();
   assert.equal(prompts, 1);
-  assert.deepEqual(mock.events, [115200, true, "IMU ON\n"]);
+  assert.deepEqual(mock.events, [115200, true, startStreams]);
 
   mock.send('{"v":');
-  mock.send('1}\r\n{"imu":1}\n');
+  mock.send('1}\r\n{"imu":1}\n{"gps":');
+  mock.send('1}\n');
   mock.send("x".repeat(400));
   mock.send("x".repeat(112) + '{"v":7}\n');
   mock.send('{"bad":"ñ"}\n{"v":8}\n');
   mock.send("z".repeat(511) + "\n");
   mock.send('{"imu":');
   await nextTurn();
-  assert.deepEqual(usb.lines, ['{"v":1}', '{"imu":1}', '{"v":8}', "z".repeat(511)]);
+  assert.deepEqual(usb.lines, ['{"v":1}', '{"imu":1}', '{"gps":1}', '{"v":8}', "z".repeat(511)]);
 
   await Promise.all([usb.source.disconnect(), usb.source.disconnect()]);
-  assert.deepEqual(mock.events, [115200, true, "IMU ON\n", "IMU OFF\n", "closed"]);
+  assert.deepEqual(mock.events, [115200, true, startStreams, stopStreams, "closed"]);
   assert.deepEqual(usb.disconnects, []);
 });
 
@@ -100,11 +103,11 @@ test("Una desconexión de la placa libera el puerto y permite volver a conectar"
   old.unplug(error);
   await nextTurn();
   assert.deepEqual(usb.disconnects, [error]);
-  assert.deepEqual(old.events, [115200, true, "IMU ON\n", "closed"]);
+  assert.deepEqual(old.events, [115200, true, startStreams, "closed"]);
 
   await usb.source.connect();
   await usb.source.disconnect();
-  assert.deepEqual(replacement.events, [115200, true, "IMU ON\n", "IMU OFF\n", "closed"]);
+  assert.deepEqual(replacement.events, [115200, true, startStreams, stopStreams, "closed"]);
 });
 
 test("Cancelar el selector o fallar al enviar la suscripción devuelve el error", async () => {
@@ -122,7 +125,7 @@ test("Cancelar el selector o fallar al enviar la suscripción devuelve el error"
 
   await assert.rejects(usb.source.connect(), cancel);
   await assert.rejects(usb.source.connect(), writeError);
-  assert.deepEqual(mock.events, [115200, true, "IMU ON\n", "closed"]);
+  assert.deepEqual(mock.events, [115200, true, startStreams, "closed"]);
   assert.deepEqual(usb.disconnects, []);
   assert.equal(harness().isUsbSerialAvailable(), false);
 });

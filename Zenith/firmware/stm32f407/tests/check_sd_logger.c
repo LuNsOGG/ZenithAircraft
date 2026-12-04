@@ -1,6 +1,7 @@
 /* Actual logger and FatFs running against a FAT12 disk in RAM. */
 #include "application.h"
 #include "barometric_altitude.h"
+#include "bz251.h"
 #include "ff.h"
 #include "diskio.h"
 #include "main.h"
@@ -9,13 +10,15 @@
 #include <stdbool.h>
 #include <string.h>
 
-#define SECTORS 96U
+#define SECTORS 144U
 #define SECTOR_SIZE 512U
 
 volatile uint32_t test_count, test_failures, test_first_failure;
 volatile uint32_t g_bmp388_event_overrun_count, g_bmp388_sample_valid;
 volatile uint32_t g_baro_valid, g_baro_estimated_valid;
+volatile uint32_t g_tim2_irq_count;
 volatile bmi160_status_t g_bmi160_status;
+volatile bz251_fix_t g_bz251_fix;
 static uint8_t disk[SECTORS][SECTOR_SIZE];
 static char contents[64U * 1024U];
 static uint32_t now_us;
@@ -128,6 +131,11 @@ void Test_Run(void)
     SdLogger_Capture(true); /* One row at the same time. */
 
     now_us += 5000U;
+    g_tim2_irq_count = 1U;
+    g_bz251_fix = (bz251_fix_t){
+        .sequence = 1U, .time_ms = UINT32_MAX - 2U, .utc_ms = 43212000U,
+        .satellites = 4U, .valid = BZ251_SATELLITES | BZ251_UTC, .protocol = BZ251_NMEA
+    };
     SdLogger_Capture(true); /* Reuse both sources with an explicit age. */
 
     now_us += 5000U;
@@ -137,9 +145,18 @@ void Test_Run(void)
     SdLogger_BaroSample(now_us, &sample, BMP388_OK, BMP388_SAMPLE_VALID, both_altitudes);
     SdLogger_ImuSample(&imu);
     SdLogger_ReferenceSet(now_us, sample.pressure_pa);
+    g_tim2_irq_count = 6U;
+    g_bz251_fix = (bz251_fix_t){
+        .sequence = 2U, .time_ms = g_tim2_irq_count, .utc_ms = 43212345U,
+        .latitude_e7 = 194328765, .longitude_e7 = -991334321, .altitude_msl_mm = 2245123,
+        .ground_speed_mm_s = 5200U, .course_e5 = 12345678U, .satellites = 12U, .hdop_centi = 85U,
+        .valid = BZ251_POSITION | BZ251_ALTITUDE | BZ251_SPEED | BZ251_COURSE |
+                 BZ251_SATELLITES | BZ251_HDOP | BZ251_UTC, .protocol = BZ251_NMEA
+    };
     SdLogger_Capture(true);
 
     now_us += 5000U; /* TIM5 wraps between the last two rows. */
+    g_tim2_irq_count += 5U;
     SdLogger_ReferenceClear(now_us);
     SdLogger_BaroSample(now_us, &sample, BMP388_OK,
                         BMP388_SAMPLE_VALID | BMP388_TIME_UNCERTAIN, no_altitudes);
@@ -152,6 +169,7 @@ void Test_Run(void)
     SdLogger_Poll(); /* LOG00001 already exists */
     SdLogger_Poll(); /* LOG00002 created and header synced */
     CHECK(g_sd_logger_state == SD_LOGGER_RECORDING && g_sd_logger_session_number == 2U);
+    g_tim2_irq_count = g_bz251_fix.time_ms + BZ251_FRESH_MS;
     SdLogger_Capture(false); /* Old values become blank instead of being extrapolated. */
     CHECK(g_sd_logger_missed_rows == 399U);
     for (uint32_t i = 0U; i < 5U; ++i) {
@@ -174,6 +192,13 @@ void Test_Run(void)
     SdLogger_ImuSample(&imu);
     g_bmp388_event_overrun_count = 4U;
     g_bmi160_status.errors = 2U;
+    g_tim2_irq_count += 4000U;
+    g_bz251_fix = (bz251_fix_t){
+        .sequence = 3U, .time_ms = g_tim2_irq_count, .utc_ms = 43216000U,
+        .longitude_e7 = -1800000000, .altitude_msl_mm = -35, .satellites = 14U,
+        .valid = BZ251_POSITION | BZ251_ALTITUDE | BZ251_SPEED | BZ251_COURSE |
+                 BZ251_SATELLITES | BZ251_UTC, .protocol = BZ251_UBX
+    };
     SdLogger_Capture(true);
     SdLogger_Poll();
     now_us += 1000000U;
@@ -184,19 +209,21 @@ void Test_Run(void)
     CHECK(strcmp(contents, "vuelo previo\r\n") == 0);
     ReadFile("0:/LOG00002.CSV");
     CHECK(strstr(contents, "format_version,time_us,sequence,") == contents);
-    CHECK(strstr(contents, "4,4294955295,1,1,0,84000.125,-2.375,1,,1516.625,0,1,0,,,1,0,1,9807,-9807,19613,-500000,250000,-250000,8,0,0,0,0\r\n") != NULL);
-    CHECK(strstr(contents, "4,4294960295,2,1,5000,84000.125,-2.375,1,,1516.625,0,1,0,,,1,5000,1,9807,-9807,19613,-500000,250000,-250000,8,0,0,0,0\r\n") != NULL);
-    CHECK(strstr(contents, "4,4294965295,3,2,0,84000.125,-2.375,1,-0.250,1516.500,1,1,1,4294965295,84000.125,2,0,1,9807,-9807,19613,-500000,250000,-250000,8,0,0,0,0\r\n") != NULL);
-    CHECK(strstr(contents, "4,4294970295,4,3,0,84000.125,-2.375,0,,,0,0,2,4294970295,,2,5000,0,,,,,,,,0,0,0,0\r\n") != NULL);
-    CHECK(strstr(contents, "4,4296970295,404,3,-1,,,0,,,0,0,2,,,2,-1,0,,,,,,,,0,399,0,0\r\n") != NULL);
-    CHECK(strstr(contents, ",9807,-9807,19613,-500000,250000,-250000,8,88,702,4,2\r\n") != NULL);
+    CHECK(strstr(contents, "5,4294955295,1,1,0,84000.125,-2.375,1,,1516.625,0,1,0,,,1,0,1,9807,-9807,19613,-500000,250000,-250000,8,0,0,0,0,0,-1,0,0,,,,,,,,\r\n") != NULL);
+    CHECK(strstr(contents, "5,4294960295,2,1,5000,84000.125,-2.375,1,,1516.625,0,1,0,,,1,5000,1,9807,-9807,19613,-500000,250000,-250000,8,0,0,0,0,1,4,1,80,,,,,,4,,43212000\r\n") != NULL);
+    CHECK(strstr(contents, "5,4294965295,3,2,0,84000.125,-2.375,1,-0.250,1516.500,1,1,1,4294965295,84000.125,2,0,1,9807,-9807,19613,-500000,250000,-250000,8,0,0,0,0,2,0,1,127,194328765,-991334321,2245123,5200,12345678,12,85,43212345\r\n") != NULL);
+    CHECK(strstr(contents, "5,4294970295,4,3,0,84000.125,-2.375,0,,,0,0,2,4294970295,,2,5000,0,,,,,,,,0,0,0,0,2,5,1,127,194328765,-991334321,2245123,5200,12345678,12,85,43212345\r\n") != NULL);
+    CHECK(strstr(contents, "5,4296970295,404,3,-1,,,0,,,0,0,2,,,2,-1,0,,,,,,,,0,399,0,0,2,-1,0,0,,,,,,,,\r\n") != NULL);
+    CHECK(strstr(contents, ",9807,-9807,19613,-500000,250000,-250000,8,88,702,4,2,3,0,2,95,0,-1800000000,-35,0,0,14,,43216000\r\n") != NULL);
+    CHECK(strstr(contents, "gps_sequence,gps_age_ms,gps_protocol,gps_valid,gps_lat_e7,gps_lon_e7,"
+                          "gps_alt_msl_mm,gps_speed_mm_s,gps_cog_e5,gps_sv,gps_hdop_centi,gps_utc_ms\r\n") != NULL);
     unsigned commas = 0U, lines = 0U;
     bool rectangular = true;
     for (const char *p = contents; *p != '\0'; ++p) {
         if (*p == ',') {
             ++commas;
         } else if (*p == '\n') {
-            rectangular = rectangular && commas == 28U && p[-1] == '\r';
+            rectangular = rectangular && commas == 40U && p[-1] == '\r';
             commas = 0U;
             ++lines;
         }

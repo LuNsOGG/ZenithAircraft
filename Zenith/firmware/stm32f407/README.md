@@ -16,7 +16,7 @@ La compilación genera `build/Debug/zenith_aircraft.elf`, `.hex`, `.bin` y `.map
 
 ## Registro autónomo en microSD
 
-El registrador guarda presión, temperatura y ambas alturas filtradas del BMP388 junto con la aceleración y la velocidad angular del BMI160 en una misma fila de CSV v4. La [guía del registrador](sd/README.md) incluye las unidades, la cadencia nominal de 200 filas/s, la descarga por USB-C y el procedimiento de banco. El [ejemplo v4 para SIL SixPack](sd/sixpack_log_v4.csv) muestra cómo identificar una lectura reutilizada mediante su secuencia y edad.
+El CSV v5 guarda en cada fila la presión, temperatura y alturas del BMP388, los seis ejes del BMI160 y la última solución del GPS BZ-251. La [guía del registrador](sd/README.md) incluye unidades, validez, cadencia nominal de 200 filas/s, descarga por USB-C y pruebas de banco. El [ejemplo v5 para SIL SixPack](sd/sixpack_log_v5.csv) muestra el arranque sin mensajes GPS, un mensaje sin posición y una solución reutilizada.
 
 ## Estructura y alcance actual
 
@@ -36,7 +36,7 @@ La plataforma está concentrada en `main.c` y `main.h`, conservando la organizac
 - TIM2 y TIM5 se congelan cuando el procesador se detiene en depuración; se mantiene el acceso de depuración durante el sueño normal de `WFI`. El BMP388 externo sigue midiendo durante esas pausas.
 - Un HardFault detiene la prueba con un código observable. Es un diagnóstico mínimo, sin captura de contexto ni recuperación automática.
 
-El BMI160 se adquiere por I²C1 y comparte el registrador SDIO con el BMP388. El bucle principal atiende ambos sensores, las dos alturas, el USB CDC y el registro sin RTOS. La integración UART y la importación del CSV en SIL SixPack siguen pendientes.
+El BMI160 se adquiere por I²C1 y comparte el registrador SDIO con el BMP388. El bucle principal también atiende el GPS BZ-251 por USART2 y publica su solución de navegación por USB CDC. El [monitor GPS](../../tools/gps_monitor/README.md) documenta el cableado, los campos de telemetría y la comprobación de la adquisición simultánea. La importación del CSV en SIL SixPack sigue pendiente.
 
 La ventana se encuentra en [../../tools/altitude_monitor/](../../tools/altitude_monitor/README.md). Ejecutar `Iniciar_monitor.cmd` o `python monitor.py --auto-connect` desde esa carpeta. En la prueba real, la placa enumeró como COM11. Relojes, dependencias, alimentación, copia de respaldo y resultados de la carga autorizada se detallan en [usb/README.md](usb/README.md).
 

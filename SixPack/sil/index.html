@@ -48,10 +48,10 @@
         </div>
 
         <div class="instrument-grid">
-          <article class="instrument-card" aria-label="Indicador de velocidad aérea">
-            <div class="card-heading"><span class="instrument-code">ASI</span><span>VELOCIDAD AÉREA</span></div>
+          <article class="instrument-card" id="speed-card" aria-label="Indicador de velocidad aérea">
+            <div class="card-heading"><span class="instrument-code" id="speed-code">ASI</span><span id="speed-title">VELOCIDAD AÉREA</span></div>
             <canvas id="gauge-asi" class="gauge" width="300" height="300" role="img" aria-label="Indicador de velocidad aérea"></canvas>
-            <p class="usb-gauge-note" id="usb-asi-note" hidden>ASPD-4525 pendiente</p>
+            <p class="usb-gauge-note" id="usb-asi-note" hidden>BZ-251 · Velocidad aérea pendiente</p>
           </article>
           <article class="instrument-card" aria-label="Horizonte artificial">
             <div class="card-heading"><span class="instrument-code">AI</span><span>HORIZONTE ARTIFICIAL</span></div>
@@ -75,6 +75,34 @@
             <canvas id="gauge-vsi" class="gauge" width="300" height="300" role="img" aria-label="Indicador de velocidad vertical"></canvas>
           </article>
         </div>
+        <section class="usb-gps" id="usb-gps" aria-labelledby="usb-gps-title" hidden>
+          <header class="gps-heading">
+            <h2 id="usb-gps-title">GPS BZ-251</h2>
+            <span id="usb-gps-fix" class="gps-status" role="status">Sin trama GPS reciente</span>
+          </header>
+          <div class="gps-layout">
+            <dl class="gps-readings">
+              <div><dt>Latitud</dt><dd id="gps-latitude">—</dd></div>
+              <div><dt>Longitud</dt><dd id="gps-longitude">—</dd></div>
+              <div><dt>Altitud GNSS · nivel medio del mar</dt><dd id="gps-altitude">—</dd></div>
+              <div><dt>Velocidad sobre el suelo</dt><dd id="gps-speed">—</dd></div>
+              <div><dt>Hora UTC</dt><dd id="gps-utc">—</dd></div>
+              <div><dt>Satélites usados</dt><dd id="gps-satellites">—</dd></div>
+              <div><dt>HDOP</dt><dd id="gps-hdop">—</dd></div>
+            </dl>
+            <div class="gps-course">
+              <h3>Curso sobre el suelo</h3>
+              <div class="gps-dial" aria-hidden="true">
+                <span class="gps-north">N</span><span class="gps-east">E</span>
+                <span class="gps-south">S</span><span class="gps-west">O</span>
+                <span class="gps-needle" id="gps-needle" hidden></span>
+              </div>
+              <p class="gps-bearing" id="gps-course">—</p>
+              <p class="gps-course-note" id="gps-course-note">Curso sin determinar</p>
+            </div>
+          </div>
+          <p class="gps-diagnostics" id="gps-diagnostics" hidden></p>
+        </section>
         <section class="usb-charts" id="usb-charts" aria-labelledby="usb-charts-title" hidden>
           <h2 id="usb-charts-title">Señales USB</h2>
           <p>Últimos 30 s de recepción. Los huecos indican falta de datos válidos.</p>
@@ -83,6 +111,8 @@
             <article class="usb-chart"><h3>Velocidad vertical <span>ft/min</span></h3><output id="usb-vsi-values">—</output><canvas id="usb-vsi-chart" role="img" aria-label="Gráfica de velocidad vertical barométrica"></canvas></article>
             <article class="usb-chart"><h3>Aceleración BMI160 <span>m/s²</span></h3><output id="usb-accel-values">—</output><canvas id="usb-accel-chart" role="img" aria-label="Gráfica de aceleración en los ejes X, Y y Z del sensor"></canvas></article>
             <article class="usb-chart"><h3>Giro BMI160 <span>°/s</span></h3><output id="usb-gyro-values">—</output><canvas id="usb-gyro-chart" role="img" aria-label="Gráfica de giro en torno a los ejes X, Y y Z del sensor"></canvas></article>
+            <article class="usb-chart"><h3>Velocidad sobre el suelo <span>m/s</span></h3><output id="usb-gps-speed-values">—</output><canvas id="usb-gps-speed-chart" role="img" aria-label="Gráfica de velocidad sobre el suelo del GPS"></canvas></article>
+            <article class="usb-chart"><h3>Altitud GNSS <span>m sobre el nivel medio del mar</span></h3><output id="usb-gps-altitude-values">—</output><canvas id="usb-gps-altitude-chart" role="img" aria-label="Gráfica de altitud GNSS sobre el nivel medio del mar"></canvas></article>
           </div>
         </section>
         <p class="board-note">Prototipo académico. Las escalas gráficas son preliminares.</p>

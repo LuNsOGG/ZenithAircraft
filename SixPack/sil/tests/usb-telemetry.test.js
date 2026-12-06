@@ -133,8 +133,14 @@ test("derives VSI from board time and ASL even across clock wrap and a relative 
   near(telemetry.read(1180, "rel").fields.verticalSpeed.value, 2 * 60 / 0.3048);
   ingest(invalidBarometer({ seq: 13, ms: (start + 650) >>> 0 }), 1230);
   assert.equal(telemetry.read(1230).verticalSpeedFpm, null);
-  ingest(barometer({ seq: 14, ms: (start + 700) >>> 0 }), 1280);
-  assert.equal(telemetry.read(1280).verticalSpeedFpm, null);
+  ingest(barometer({ seq: 14, ms: (start + 700) >>> 0, asl: 1501.4 }), 1280);
+  near(telemetry.read(1280).fields.verticalSpeed.value, 2 * 60 / 0.3048);
+  for (let index = 15; index <= 24; index += 1) {
+    ingest(invalidBarometer({ seq: index, ms: (start + index * 50) >>> 0 }), 1280 + (index - 14) * 50);
+  }
+  ingest(barometer({ seq: 25, ms: (start + 1250) >>> 0, asl: 1502.5 }), 1830);
+  assert.equal(telemetry.read(1830).fields.altitude.valid, true);
+  assert.equal(telemetry.read(1830).verticalSpeedFpm, null);
 });
 
 test("uses verified sensor mounting and relative yaw with positive right turn", () => {

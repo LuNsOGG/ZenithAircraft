@@ -4,7 +4,6 @@
 
 #define BARO_WARMUP_US 10000000U
 #define BARO_CAPTURE_US 3000000U
-#define BARO_MAX_SAMPLE_GAP_US 10000U
 #define BARO_STALE_US 100000U
 #define BARO_FILTER_TAU_US 500000.0
 #define BARO_MIN_PRESSURE_PA 30000.0
@@ -116,7 +115,7 @@ void BarometricAltitude_Update(double pressure_pa, uint32_t timestamp_us)
     }
     if (have_good_sample != 0U) {
         dt_us = timestamp_us - last_good_us;
-        if (dt_us == 0U || dt_us > BARO_MAX_SAMPLE_GAP_US) {
+        if (dt_us == 0U || dt_us >= BARO_STALE_US) {
             BarometricAltitude_Invalidate();
             return;
         }

@@ -199,16 +199,19 @@ static void ServiceDataReady(void)
     }
     g_bmp388_sample_flags = flags;
     const uint32_t reference_was_ready = g_baro_reference_ready;
-    if (flags == BMP388_SAMPLE_VALID) {
+    const bool clean_sample = flags == BMP388_SAMPLE_VALID;
+    if (clean_sample) {
         BarometricAltitude_Update(sample.pressure_pa, timestamp);
-    } else {
+    } else if (result != BMP388_OK && result != BMP388_NO_NEW_DATA) {
         BarometricAltitude_Invalidate();
     }
+    /* A skipped sample cannot refresh the estimate. Poll expires the last
+     * clean height independently, and the CSV still flags this row. */
     const sd_log_altitudes_t altitudes = {
         .relative_m = g_baro_altitude_filtered_m,
         .estimated_m = g_baro_altitude_estimated_filtered_m,
-        .relative_valid = g_baro_valid != 0U && g_baro_reference_ready != 0U,
-        .estimated_valid = g_baro_estimated_valid != 0U
+        .relative_valid = clean_sample && g_baro_valid != 0U && g_baro_reference_ready != 0U,
+        .estimated_valid = clean_sample && g_baro_estimated_valid != 0U
     };
     SdLogger_BaroSample(timestamp, &sample, result, flags, altitudes);
     if (reference_was_ready == 0U && g_baro_reference_ready != 0U) {

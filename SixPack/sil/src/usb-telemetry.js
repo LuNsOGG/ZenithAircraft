@@ -287,10 +287,10 @@ window.SixPackUsbTelemetry = (() => {
   function createTelemetry() {
     const estimator = createAttitudeEstimator();
     const altitudeSamples = [];
-    let barometer, imu, gps, attitude, vsi, turn, slip;
+    let barometer, lastValidAltitudeAt, imu, gps, attitude, vsi, turn, slip;
 
     function reset() {
-      barometer = imu = gps = attitude = vsi = turn = slip = null;
+      barometer = lastValidAltitudeAt = imu = gps = attitude = vsi = turn = slip = null;
       altitudeSamples.length = 0;
       estimator.reset();
     }
@@ -298,14 +298,15 @@ window.SixPackUsbTelemetry = (() => {
     function ingestBarometer(frame, receivedAt) {
       const previous = barometer?.frame;
       if (previous?.seq === frame.seq && previous.ms === frame.ms) return;
-      const elapsed = previous ? elapsedMs(frame.ms, previous.ms) : 0;
-      if (!frame.asl_ok || elapsed > STALE_AFTER_MS ||
-          (barometer && receivedAt - barometer.receivedAt > STALE_AFTER_MS)) {
+      const lastSample = altitudeSamples.at(-1);
+      const elapsed = lastSample ? elapsedMs(frame.ms, lastSample.ms) : 0;
+      if (lastSample && (elapsed > STALE_AFTER_MS || receivedAt - lastValidAltitudeAt > STALE_AFTER_MS)) {
         altitudeSamples.length = 0;
         vsi = null;
       }
       barometer = { frame, receivedAt };
       if (frame.asl_ok && (!altitudeSamples.length || elapsed > 0)) {
+        lastValidAltitudeAt = receivedAt;
         altitudeSamples.push(frame);
         while (altitudeSamples.length > VSI_MAX_SAMPLES ||
                elapsedMs(frame.ms, altitudeSamples[0].ms) > VSI_WINDOW_MS) altitudeSamples.shift();

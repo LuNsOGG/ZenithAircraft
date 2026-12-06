@@ -16,6 +16,7 @@ static uint32_t inject_irq;
 static uint32_t reject_int_write;
 static uint32_t data_reads;
 static uint32_t last_log_time_us, log_sets, log_clears;
+static sd_log_altitudes_t last_log_altitudes;
 
 #define CHECK(expression) do { ++test_count; if (!(expression)) { \
     ++test_failures; if (test_first_failure == 0U) test_first_failure = __LINE__; } } while (0)
@@ -29,7 +30,7 @@ void SdLogger_BaroSample(uint32_t time_us, const bmp388_sample_t *sample,
     (void)sample;
     (void)result;
     (void)flags;
-    (void)altitudes;
+    last_log_altitudes = altitudes;
 }
 
 void SdLogger_ReferenceSet(uint32_t time_us, double pressure_pa)
@@ -192,7 +193,10 @@ static void CheckAltitude(void)
     timestamp += 5000U;
     BarometricAltitude_Update(84000.0, timestamp);
     timestamp += 10001U;
-    BarometricAltitude_Update(84000.0, timestamp); /* Incomplete window restarts. */
+    BarometricAltitude_Update(84000.0, timestamp); /* A missed conversion keeps the window. */
+    CHECK(g_baro_reference_samples == 2U && g_baro_reference_restart_count == 1U);
+    timestamp += 100000U;
+    BarometricAltitude_Update(84000.0, timestamp); /* A stale window restarts. */
     CHECK(g_baro_reference_samples == 0U && g_baro_reference_restart_count == 2U);
     timestamp += 5000U;
     const uint32_t capture_origin = timestamp;
@@ -293,18 +297,24 @@ void Test_Run(void)
     CHECK(g_bmp388_read_duration_us == 60U && g_bmp388_sample_time_us == 1120000U);
     CHECK(g_baro_state == BARO_WARMUP && g_baro_reference_ready == 0U);
 
+    const double stable_height = g_baro_altitude_estimated_filtered_m;
     Application_DataReadyISR(now_us); Application_Poll(1121U);
     CHECK(g_bmp388_no_data_count == 1U && g_bmp388_sample_count == 220U);
-    CHECK(g_baro_state == BARO_WAITING && g_baro_valid == 0U);
+    CHECK(g_baro_state == BARO_WARMUP && g_baro_estimated_valid == 1U);
+    CHECK(!last_log_altitudes.estimated_valid);
     NewData(1130000U); Application_DataReadyISR(1130001U); now_us = 1130010U;
     Application_Poll(1130U);
     CHECK(g_bmp388_event_overrun_count == 1U);
     CHECK((g_bmp388_sample_flags & (BMP388_EVENT_BACKLOG | BMP388_TIME_UNCERTAIN)) == 6U);
+    CHECK(g_baro_estimated_valid == 1U && g_baro_altitude_estimated_filtered_m == stable_height);
+    CHECK(!last_log_altitudes.estimated_valid);
 
     NewData(1135000U); inject_irq = 1U; Application_Poll(1135U);
     CHECK((g_bmp388_sample_flags & BMP388_TIME_UNCERTAIN) != 0U);
+    CHECK(g_baro_estimated_valid == 1U && !last_log_altitudes.estimated_valid);
     NewData(1140000U); fail_read = 1U; Application_Poll(1140U);
     CHECK(g_bmp388_last_result == BMP388_SPI_TIMEOUT && g_bmp388_sample_valid == 0U);
+    CHECK(g_baro_estimated_valid == 0U);
     NewData(1145000U); Application_Poll(1145U);
     CHECK(g_bmp388_last_result == BMP388_OK && g_bmp388_sample_valid == 1U);
 
@@ -336,10 +346,13 @@ void Test_Run(void)
     bmp388_device_t device = {.read=Read, .write=Write};
     CHECK(BMP388_Configure200Hz(&device) == BMP388_CONFIG_MISMATCH);
     CHECK(device.configured == 0U && device.registers.int_ctrl == 0U);
-    /* End-to-end main application: capture, health fault/recovery, manual zero. */
+    /* End-to-end capture with short overruns, health fault/recovery, manual zero. */
     now_us = 0U; Start(0U);
     for (uint32_t i = 1U; i <= 2601U; ++i) {
         NewData(20000U + i * 5000U);
+        if (i % 20U == 0U) {
+            Application_DataReadyISR(++now_us);
+        }
         Application_Poll(20U + i * 5U);
     }
     CHECK(g_baro_reference_ready == 1U && g_baro_valid == 1U);

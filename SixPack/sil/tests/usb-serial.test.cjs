@@ -10,8 +10,8 @@ const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../src/usb-serial.js"), "utf8");
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const startStreams = "IMU ON\nGPS ON\n";
-const stopStreams = "IMU OFF\nGPS OFF\n";
+const startStreams = "IMU ON\nGPS ON\nMAG ON\n";
+const stopStreams = "IMU OFF\nGPS OFF\nMAG OFF\n";
 
 function fakePort({ failWrite } = {}) {
   let input;

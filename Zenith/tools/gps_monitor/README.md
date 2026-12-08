@@ -19,7 +19,8 @@ La ventana distingue el enlace USB, el enlace UART y la validez de la posición.
 | RX | PA2, reservado para USART2 TX. El firmware de lectura deja PA2 como entrada. |
 | VCC | 5 V |
 | GND | GND común |
-| SCL y SDA | Libres. Son las líneas I²C del QMC5883 integrado. |
+| SCL (pin 5) | PE12, contacto 17 de J3. |
+| SDA (pin 6) | PE11, contacto 18 de J3. |
 | PPS, si está expuesto | Libre |
 
 Verifica que TX y RX correspondan al arnés de la unidad y al nivel lógico de 3,3 V. El fabricante documenta salida NMEA/UBX, configuración de 115200 bit/s y una frecuencia predeterminada de 10 Hz. La frecuencia real depende de la configuración de la unidad. Leer el magnetómetro requiere conectar SCL y SDA y verificar sus pull-ups y niveles antes de conectarlos al STM32. [Ficha del BZ-251](https://bzgnss.com/products/bzgnss-bz-121-bz-181-bz-251-dual-protocol-gps-positioning-module-suitable-fpv-out-of-control-rescue-fixed-wing-crossing-drones) · [Cableado del GPS y la brújula](https://robu-prod-media.s3.ap-south-1.amazonaws.com/uploads/2024/02/R100759.pdf#page=3)
@@ -48,3 +49,20 @@ Para consumir las posiciones en otra aplicación, usa el bit 0 de `valid`, conse
 ## Verificación en banco
 
 Tras una carga autorizada, el Watch permite observar `g_bz251_fix`, `g_bz251_status` y `g_usart2_status`. Con vista al cielo, comprueba el avance de secuencia y la validez de latitud y longitud. En una captura de un solo COM, habilita `IMU ON` y `GPS ON` y comprueba simultáneamente `v:1`, `imu:1` y `gps:1`. Compara las tasas y descartes con la captura de referencia de v4. La exactitud, el rumbo magnético y el comportamiento en la aeronave requieren sus propias mediciones.
+## Magnetómetro
+
+El magnetómetro usa un bus I²C por software en PE12 (SCL) y PE11 (SDA), con
+salidas de drenador abierto y pull-ups externos a 3,3 V en su propio bus.
+El firmware verifica la identidad del QMC5883L en `0x0D` o del QMC5883P en
+`0x2C`. También comprueba si el QMC5883L responde en `0x0C`, dirección publicada
+en la ficha del [BZ-251 rev. 1.0](https://device.report/m/7204e90255a063cc1e53bc7d9d564ea980e7bc12613c66eeedcafe4a0ea25ac7_optim.pdf#page=7).
+El monitor se suscribe con `MAG ON` y muestra los ejes nativos X/Y/Z en cuentas
+(LSB), su edad y el rumbo magnético preliminar. `MAG OFF` deshabilita su envío
+por USB. La trama `mag:1` llega con independencia de la posición y la velocidad GNSS.
+
+`heading_cdeg` contiene un entero entre `0` y `35999` en centésimas de grado.
+El firmware aplica `atan2(Y, X)` y supone el sensor nivelado, con +X al frente,
++Y a la izquierda y +Z hacia arriba. El campo es `null` si la muestra caduca,
+falla o carece de componente en XY. Las imágenes anteriores enviaban solo los ejes.
+Para usarlo como rumbo de proa hace falta verificar el montaje, calibrar el campo
+magnético y compensar la inclinación. [Nota de aplicación NXP AN4248](https://www.nxp.com/docs/en/application-note/AN4248.pdf)

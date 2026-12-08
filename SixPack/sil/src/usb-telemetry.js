@@ -5,6 +5,28 @@ window.SixPackUsbTelemetry = (() => {
   const MAX_LINE_LENGTH = 511;
   const STALE_AFTER_MS = 500;
   const GPS_STALE_AFTER_MS = 2500;
+  const MAG_FRESH_MS = 250;
+  const MAG_REFERENCE_HOLD_MS = 450;
+  const MAG_IMU_MAX_SKEW_MS = 75;
+  const MAG_CORRECTION_TAU_MS = 2500;
+  const MAG_MAX_CORRECTION_INTERVAL_MS = 150;
+  const MAG_MAX_CORRECTION_DEG_S = 12;
+  const MAG_REQUIRED_SAMPLES = 3;
+  const MAG_ACQUIRE_SPREAD_DEG = 12;
+  const MAG_LARGE_INNOVATION_DEG = 30;
+  const MAG_FIELD_TOLERANCE = 0.35;
+  // BZ-251 con cerámica arriba. Ejes del avión (proa provisional, derecha, abajo) desde el QMC5883.
+  const MAG_BODY_AXES = [1, 2, 3];
+  const magneticCalibration = window.SixPackMagneticCalibration;
+  const USB_RETAINED_MS = 225;
+  const CSV_SAMPLE_FRESH_MS = 100;
+  const CSV_RETAINED_MS = 150;
+  const CSV_HOLD_MS = 250;
+  const GPS_HOLD_MS = 500;
+  const GPS_MISSING_RETAINED_MS = 350;
+  const ALTITUDE_TAU_MS = 180;
+  const ATTITUDE_TAU_MS = 90;
+  const GROUND_SPEED_TAU_MS = 220;
   const VSI_WINDOW_MS = 2500;
   const VSI_MIN_SPAN_MS = 500;
   const VSI_MAX_SAMPLES = 64;
@@ -25,6 +47,22 @@ window.SixPackUsbTelemetry = (() => {
   const elapsedMs = (now, then) => (now - then) >>> 0;
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
   const uint = (value, max = UINT32_MAX) => Number.isInteger(value) && value >= 0 && value <= max;
+  const wrapHeading = value => ((value % 360) + 360) % 360;
+  const headingDelta = (target, current) => wrapHeading(target - current + 180) - 180;
+  const magneticBearing = (forward, right) => wrapHeading(-Math.atan2(right, forward) / RAD);
+  const hasMagneticCalibration = model => magneticCalibration?.model === model;
+
+  function magneticBodyField(axesLsb, model) {
+    const calibrated = hasMagneticCalibration(model);
+    const centered = calibrated ? axesLsb.map((value, i) => value - magneticCalibration.offsetLsb[i]) : axesLsb;
+    const field = calibrated ? magneticCalibration.inverseSoftIron.map(row => dot(row, centered)) : centered;
+    const body = MAG_BODY_AXES.map(axis => Math.sign(axis) * field[Math.abs(axis) - 1]);
+    if (!calibrated) return body;
+    const angle = magneticCalibration.bodyYawRotationDeg * RAD;
+    const [forward, right, down] = body;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    return [cos * forward - sin * right, sin * forward + cos * right, down];
+  }
 
   function decodeBarometer(data) {
     const integers = ["seq", "ms", "elapsed", "n", "drops", "err", "overruns", "zero"];
@@ -58,7 +96,7 @@ window.SixPackUsbTelemetry = (() => {
     return { ...data, kind: "bmi160" };
   }
 
-  function decodeGps(data) {
+  function decodeGps(data, includeDiagnostics = true) {
     const { proto, age_ms: ageMs, valid } = data;
     if (data.gps !== 1 || !uint(proto, 2) || !uint(valid, 127) ||
         !Number.isInteger(ageMs) || ageMs < -1 || ageMs >= GPS_STALE_AFTER_MS ||
@@ -93,15 +131,36 @@ window.SixPackUsbTelemetry = (() => {
         hdop: optional(5, "hdop_centi", 0, 65535, 100),
         utcMs: optional(6, "utc_ms", 0, 86_399_999)
       },
-      diagnostics: {
+      diagnostics: includeDiagnostics ? {
         baud: integer("baud", 1, 1_000_000),
         receivedBytes: integer("rx"),
         uartErrors: integer("uart_err"),
         lostBytes: integer("rx_lost"),
         badPackets: integer("bad"),
         usbDrops: integer("drops")
-      }
+      } : null
     };
+  }
+
+  function decodeMag(data) {
+    const { seq, ms, age_ms: ageMs, ok, model, err, errors, drops, b_lsb: axesLsb } = data;
+    const heading = data.heading_cdeg ?? null;
+    if (data.mag !== 1 || ![seq, ms, errors, drops].every(value => uint(value)) ||
+        !uint(ok, 1) || !uint(model, 2) || !uint(err, 4) ||
+        (heading !== null && !uint(heading, 35999))) {
+      throw new Error("Trama magnética inválida");
+    }
+    if (ok ? (!model || err !== 0 || !uint(ageMs, MAG_FRESH_MS - 1) ||
+              !Array.isArray(axesLsb) || axesLsb.length !== 3 ||
+              !axesLsb.every(axis => Number.isInteger(axis) && axis >= -32768 && axis <= 32767) ||
+              (heading !== null && axesLsb[0] === 0 && axesLsb[1] === 0)) :
+             (ageMs !== -1 || axesLsb !== null || heading !== null)) {
+      throw new Error("Validez magnética incoherente");
+    }
+    const [forward, right] = ok ? magneticBodyField(axesLsb, model) : [0, 0];
+    return { kind: "mag", seq, ms, ageMs: ok ? ageMs : null, model, err, errors, drops, axesLsb,
+      headingDeg: heading === null ? null : heading / 100,
+      planarHeadingDeg: forward === 0 && right === 0 ? null : magneticBearing(forward, right) };
   }
 
   function createDecoder() {
@@ -118,6 +177,7 @@ window.SixPackUsbTelemetry = (() => {
           if (Object.hasOwn(data, "imu")) return decodeImu(data);
           if (Object.hasOwn(data, "v")) return decodeBarometer(data);
           if (Object.hasOwn(data, "gps")) return decodeGps(data);
+          if (Object.hasOwn(data, "mag")) return decodeMag(data);
           if (Object.hasOwn(data, "sd")) return null;
         }
         throw new Error("Trama desconocida");
@@ -233,11 +293,112 @@ window.SixPackUsbTelemetry = (() => {
       const [roll, pitch] = tilt(rotate(inverse(orientation), DOWN));
       const [north, east] = rotate(orientation, [1, 0, 0]);
       current = { timeMs, rollDeg: roll / RAD, pitchDeg: pitch / RAD,
-        yawDeg: Math.atan2(east, north) / RAD, gyroOnly };
+        yawDeg: Math.atan2(east, north) / RAD, gyroOnly, orientation };
       return current;
     }
 
-    return { update, reset };
+    function save() { return { current, orientation, previousGyro, gyroOnlyMs }; }
+    function restore(state) { ({ current, orientation, previousGyro, gyroOnlyMs } = state); }
+
+    return { update, reset, save, restore };
+  }
+
+  function createMagneticHeading() {
+    let attitudes, reference, candidate, lastObservedMs;
+
+    function reset() {
+      attitudes = [];
+      reference = candidate = lastObservedMs = null;
+    }
+
+    function rememberAttitude(attitude) {
+      if (attitudes.at(-1)?.timeMs === attitude.timeMs) return;
+      attitudes.push(attitude);
+      const historyMs = MAG_FRESH_MS + MAG_IMU_MAX_SKEW_MS;
+      while (elapsedMs(attitude.timeMs, attitudes[0].timeMs) > historyMs) attitudes.shift();
+    }
+
+    function closestAttitude(timeMs) {
+      let closest = null;
+      let leastSkew = MAG_IMU_MAX_SKEW_MS + 1;
+      for (const attitude of attitudes) {
+        const skew = Math.abs((timeMs - attitude.timeMs) | 0);
+        if (skew < leastSkew) {
+          closest = attitude;
+          leastSkew = skew;
+        }
+      }
+      return closest;
+    }
+
+    function confirm(offset, timeMs) {
+      if (!candidate || elapsedMs(timeMs, candidate.timeMs) >= MAG_FRESH_MS ||
+          Math.abs(headingDelta(offset, candidate.offset)) > MAG_ACQUIRE_SPREAD_DEG) {
+        candidate = { offset, timeMs, count: 1 };
+      } else {
+        const count = Math.min(candidate.count + 1, MAG_REQUIRED_SAMPLES);
+        offset = wrapHeading(candidate.offset + headingDelta(offset, candidate.offset) / count);
+        candidate = { offset, timeMs, count };
+      }
+      return candidate.count >= MAG_REQUIRED_SAMPLES;
+    }
+
+    function correct(frame, sampledAt) {
+      if (!frame.axesLsb || (lastObservedMs !== null && ((frame.ms - lastObservedMs) | 0) <= 0)) return false;
+      lastObservedMs = frame.ms;
+      const attitude = closestAttitude(frame.ms);
+      if (!attitude || attitude.gyroOnly) return false;
+
+      const bodyField = magneticBodyField(frame.axesLsb, frame.model);
+      const strength = Math.hypot(...bodyField);
+      // La orientación del BMI160 lleva el campo al plano nivelado de su referencia relativa.
+      const [north, east] = rotate(attitude.orientation, bodyField);
+      if (!strength || Math.hypot(north, east) < strength * 0.1 ||
+          (reference && Math.abs(strength / reference.strength - 1) > MAG_FIELD_TOLERANCE)) {
+        candidate = null;
+        return false;
+      }
+
+      // El norte magnético medido en el marco relativo fija el desplazamiento de la guiñada.
+      const offset = magneticBearing(north, east);
+      const innovation = reference ? headingDelta(offset, reference.offset) : 0;
+      if (!reference || Math.abs(innovation) > MAG_LARGE_INNOVATION_DEG) {
+        if (!confirm(offset, frame.ms)) return false;
+      } else {
+        candidate = null;
+      }
+
+      if (!reference) {
+        reference = { offset: candidate.offset, timeMs: frame.ms, sampledAt, strength,
+          calibrated: hasMagneticCalibration(frame.model) };
+        candidate = null;
+      } else {
+        const dt = Math.min(elapsedMs(frame.ms, reference.timeMs), MAG_MAX_CORRECTION_INTERVAL_MS);
+        const gain = -Math.expm1(-dt / MAG_CORRECTION_TAU_MS);
+        const maxStep = MAG_MAX_CORRECTION_DEG_S * dt / 1000;
+        const correction = clamp(innovation * gain, -maxStep, maxStep);
+        reference = { ...reference, offset: wrapHeading(reference.offset + correction), timeMs: frame.ms, sampledAt };
+      }
+      return true;
+    }
+
+    function referenceAt(nowMs) {
+      if (!reference) return "relative";
+      return nowMs - reference.sampledAt < MAG_REFERENCE_HOLD_MS ? "magnetic" : "gyro";
+    }
+
+    function save() { return { attitudes: attitudes.slice(), reference, candidate, lastObservedMs }; }
+
+    function restore(state) {
+      if (!state) { reset(); return; }
+      ({ reference, candidate, lastObservedMs } = state);
+      attitudes = state.attitudes.slice();
+    }
+
+    reset();
+    return { rememberAttitude, correct, referenceAt, reset, save, restore,
+      get offset() { return reference?.offset ?? null; },
+      get calibrated() { return reference?.calibrated ?? false; } };
   }
 
   function turnRate(attitude, gyro) {
@@ -284,68 +445,157 @@ window.SixPackUsbTelemetry = (() => {
       : { valid: false, value: null, error, reason };
   }
 
-  function createTelemetry() {
+  function createTelemetry(source = "usb", onIndication) {
     const estimator = createAttitudeEstimator();
-    const altitudeSamples = [];
-    let barometer, lastValidAltitudeAt, imu, gps, attitude, vsi, turn, slip;
+    const recorded = source === "csv";
+    const magneticHeading = source === "usb" ? createMagneticHeading() : null;
+    const isFresh = age => recorded ? age < CSV_SAMPLE_FRESH_MS : age <= STALE_AFTER_MS;
+    const retainedMs = recorded ? CSV_RETAINED_MS : USB_RETAINED_MS;
+    const holdMs = recorded ? CSV_HOLD_MS : STALE_AFTER_MS;
+    const maxVsiSamples = recorded ? 512 : VSI_MAX_SAMPLES;
+    let altitudeSamples, indications;
+    let barometer, lastValidAltitudeAt, imu, lastImuSample, gps, magnetometer, attitude, vsi, turn, slip;
 
     function reset() {
-      barometer = lastValidAltitudeAt = imu = gps = attitude = vsi = turn = slip = null;
-      altitudeSamples.length = 0;
+      barometer = lastValidAltitudeAt = imu = lastImuSample = gps = magnetometer = attitude = vsi = turn = slip = null;
+      altitudeSamples = [];
+      indications = {};
       estimator.reset();
+      magneticHeading?.reset();
+    }
+
+    function save() {
+      return { altitudeSamples: altitudeSamples.slice(), indications: { ...indications }, estimator: estimator.save(),
+        magneticHeading: magneticHeading?.save(),
+        barometer, lastValidAltitudeAt, imu, lastImuSample, gps, magnetometer, attitude, vsi, turn, slip };
+    }
+
+    function restore(state) {
+      ({ barometer, lastValidAltitudeAt, imu, lastImuSample, gps, magnetometer, attitude, vsi, turn, slip } = state);
+      altitudeSamples = state.altitudeSamples.slice();
+      indications = { ...state.indications };
+      estimator.restore(state.estimator);
+      magneticHeading?.restore(state.magneticHeading);
+    }
+
+    // Cada indicación conserva su propia edad. La retención nunca alimenta los estimadores.
+    function clearIndication(key, timeMs) {
+      if (indications[key]) onIndication?.(key, timeMs, 0, null);
+      indications[key] = null;
+    }
+
+    function remember(key, value, sample, tau = 0, circular = false) {
+      const { receivedAt, sampledAt, frame } = sample;
+      const sampleMs = frame.ms;
+      if (!Number.isFinite(value)) {
+        clearIndication(key, receivedAt);
+        return;
+      }
+      const previous = indications[key];
+      if (previous && tau && sampledAt - previous.sampledAt <= holdMs) {
+        const elapsed = elapsedMs(sampleMs, previous.sampleMs);
+        if (elapsed <= holdMs) {
+          const target = circular ? previous.value + ((value - previous.value + 540) % 360) - 180 : value;
+          value = smoothReading(previous.value, target, elapsed, tau);
+          if (circular) value = ((value + 540) % 360) - 180;
+        }
+      }
+      indications[key] = { value, sampledAt, sampleMs };
+      onIndication?.(key, receivedAt, sampleMs, value);
     }
 
     function ingestBarometer(frame, receivedAt) {
       const previous = barometer?.frame;
-      if (previous?.seq === frame.seq && previous.ms === frame.ms) return;
+      const referenceChanged = previous && (frame.referenceRevision ?? frame.zero) !== (previous.referenceRevision ?? previous.zero);
+      if (previous?.seq === frame.seq && previous.ms === frame.ms &&
+          previous.asl_ok === frame.asl_ok && previous.rel_ok === frame.rel_ok && !referenceChanged) return;
+      if (referenceChanged) clearIndication("rel", receivedAt);
       const lastSample = altitudeSamples.at(-1);
       const elapsed = lastSample ? elapsedMs(frame.ms, lastSample.ms) : 0;
       if (lastSample && (elapsed > STALE_AFTER_MS || receivedAt - lastValidAltitudeAt > STALE_AFTER_MS)) {
         altitudeSamples.length = 0;
         vsi = null;
+        clearIndication("vsi", receivedAt);
       }
-      barometer = { frame, receivedAt };
+      const sampledAt = receivedAt - (frame.age_ms ?? 0);
+      barometer = { frame, sampledAt, receivedAt };
+      if (frame.rel_ok) remember("rel", frame.rel * FEET_PER_METER, barometer, ALTITUDE_TAU_MS);
       if (frame.asl_ok && (!altitudeSamples.length || elapsed > 0)) {
+        remember("asl", frame.asl * FEET_PER_METER, barometer, ALTITUDE_TAU_MS);
         lastValidAltitudeAt = receivedAt;
         altitudeSamples.push(frame);
-        while (altitudeSamples.length > VSI_MAX_SAMPLES ||
+        while (altitudeSamples.length > maxVsiSamples ||
                elapsedMs(frame.ms, altitudeSamples[0].ms) > VSI_WINDOW_MS) altitudeSamples.shift();
         vsi = smoothReading(vsi, verticalSpeed(altitudeSamples), elapsed, VSI_TAU_MS);
+        if (Number.isFinite(vsi)) remember("vsi", vsi, barometer);
       }
     }
 
     function ingestImu(frame, receivedAt) {
       const sampledAt = receivedAt - frame.age_ms;
-      const previous = imu?.frame;
-      if (previous?.ok && frame.ok && previous.seq === frame.seq && previous.ms === frame.ms) {
-        imu = { frame, receivedAt, sampledAt: Math.min(imu.sampledAt, sampledAt) };
+      const previous = lastImuSample?.frame;
+      if (frame.ok && previous?.seq === frame.seq && previous.ms === frame.ms) {
+        imu = { frame, receivedAt, sampledAt: Math.min(lastImuSample.sampledAt, sampledAt) };
+        lastImuSample = imu;
         return;
       }
-      const elapsed = previous ? elapsedMs(frame.ms, previous.ms) : 0;
-      const stale = imu && receivedAt - imu.sampledAt > STALE_AFTER_MS;
-      if (stale) estimator.reset();
-      if (stale || elapsed > MAX_ATTITUDE_GAP_MS) turn = slip = null;
       imu = { frame, receivedAt, sampledAt };
-      if (!frame.ok) {
-        attitude = estimator.reset();
+      if (!frame.ok) return;
+      const elapsed = previous ? elapsedMs(frame.ms, previous.ms) : 0;
+      if (elapsed > MAX_ATTITUDE_GAP_MS || receivedAt - (lastImuSample?.sampledAt ?? receivedAt) > holdMs) {
+        estimator.reset();
+        magneticHeading?.reset();
         turn = slip = null;
-        return;
+        for (const key of ["pitch", "roll", "heading", "turn", "slip"]) clearIndication(key, receivedAt);
       }
+      lastImuSample = imu;
       const acceleration = scale(toBody(frame.a_mm_s2), 0.001);
       const gyro = scale(toBody(frame.g_mdps), 0.001);
       attitude = estimator.update(frame.ms, acceleration, gyro, frame.sat);
+      if (attitude) magneticHeading?.rememberAttitude(attitude);
+      else magneticHeading?.reset();
       turn = smoothReading(turn, turnRate(attitude, gyro), elapsed, TURN_TAU_MS);
       slip = smoothReading(slip, slipBall(acceleration, frame.sat), elapsed, SLIP_TAU_MS);
+      remember("pitch", attitude?.pitchDeg, imu, ATTITUDE_TAU_MS);
+      remember("roll", attitude?.rollDeg, imu, ATTITUDE_TAU_MS, true);
+      rememberHeading(imu);
+      remember("turn", turn, imu);
+      remember("slip", slip, imu);
+    }
+
+    function rememberHeading(sample) {
+      const heading = attitude && Math.cos(attitude.pitchDeg * RAD) >= 0.1
+        ? wrapHeading(attitude.yawDeg + (magneticHeading?.offset ?? 0)) : null;
+      remember("heading", heading, sample);
+    }
+
+    function ingestMagnetometer(frame, receivedAt) {
+      const repeated = magnetometer?.frame.seq === frame.seq && magnetometer.frame.ms === frame.ms;
+      let sampledAt = frame.ageMs === null ? null : receivedAt - frame.ageMs;
+      if (repeated && sampledAt !== null) sampledAt = Math.min(magnetometer.sampledAt ?? sampledAt, sampledAt);
+      magnetometer = { frame, receivedAt, sampledAt };
+      if (!magneticHeading || repeated || sampledAt === null || !imu?.frame.ok ||
+          receivedAt - imu.sampledAt > MAX_ATTITUDE_GAP_MS) return;
+
+      const acquiring = magneticHeading.offset === null;
+      if (magneticHeading.correct(frame, sampledAt)) {
+        if (acquiring) clearIndication("heading", receivedAt);
+        rememberHeading({ ...imu, receivedAt });
+      }
     }
 
     function ingest(frame, nowMs) {
       if (frame.kind === "bmp388") ingestBarometer(frame, nowMs);
       if (frame.kind === "bmi160") ingestImu(frame, nowMs);
+      if (frame.kind === "mag") ingestMagnetometer(frame, nowMs);
       if (frame.kind === "gps") {
         const repeated = gps?.frame.seq === frame.seq && gps.frame.ms === frame.ms;
         let sampledAt = frame.ageMs === null ? null : nowMs - frame.ageMs;
         if (repeated && gps.sampledAt !== null && sampledAt !== null) sampledAt = Math.min(gps.sampledAt, sampledAt);
         gps = { frame, receivedAt: nowMs, sampledAt };
+        if (!repeated && frame.fix?.speedMps != null) {
+          remember("groundSpeed", frame.fix.speedMps * KNOTS_PER_MPS, gps, GROUND_SPEED_TAU_MS);
+        }
       }
     }
 
@@ -358,44 +608,60 @@ window.SixPackUsbTelemetry = (() => {
     }
 
     function read(nowMs, altitudeMode = "asl") {
-      const bmp388 = barometer && nowMs - barometer.receivedAt <= STALE_AFTER_MS ? barometer.frame : null;
-      const bmi160 = imu && nowMs - (imu.frame.ok ? imu.sampledAt : imu.receivedAt) <= STALE_AFTER_MS ? imu.frame : null;
+      const bmpAge = barometer ? nowMs - barometer.sampledAt : Infinity;
+      const imuAge = imu ? nowMs - (imu.frame.ok ? imu.sampledAt : imu.receivedAt) : Infinity;
+      const bmp388 = isFresh(bmpAge) ? barometer.frame : null;
+      const bmi160 = isFresh(imuAge) ? imu.frame : null;
       const currentGps = readGps(nowMs);
-      const groundSpeedMps = currentGps?.fix?.speedMps;
+      const currentMag = magnetometer && nowMs - magnetometer.receivedAt < STALE_AFTER_MS &&
+        (magnetometer.sampledAt === null || nowMs - magnetometer.sampledAt < MAG_FRESH_MS) ? magnetometer.frame : null;
+      const gpsHasSpeed = currentGps?.fix?.speedMps != null;
       const currentAttitude = bmi160?.ok ? attitude : null;
-      const usableHeading = currentAttitude && Math.cos(currentAttitude.pitchDeg * RAD) >= 0.1;
       const heightKey = altitudeMode === "rel" ? "rel" : "asl";
-      const altitude = bmp388?.[`${heightKey}_ok`] ? bmp388[heightKey] * FEET_PER_METER : null;
       const verticalSpeedFpm = bmp388?.asl_ok ? vsi : null;
       const bmiNotice = bmi160?.ok ? "Esperando referencia de actitud" : "Sin dato vigente del BMI160";
       const altitudeNotice = bmp388 && heightKey === "rel" && bmp388.asl_ok
         ? "Esperando cero relativo" : "Sin dato vigente del BMP388";
 
+      function indication(key, error, maxAge = holdMs, markAfter = retainedMs) {
+        const sample = indications[key];
+        if (!sample || nowMs - sample.sampledAt > maxAge) return reading(null, error);
+        const field = reading(sample.value, error);
+        if (nowMs - sample.sampledAt >= markAfter) field.retained = true;
+        return field;
+      }
+
+      const heading = indication("heading", currentAttitude ? "Guiñada indefinida cerca de la vertical" : bmiNotice);
+      if (heading.valid && magneticHeading) {
+        heading.reference = magneticHeading.referenceAt(nowMs);
+        heading.calibrated = magneticHeading.calibrated;
+      }
       return {
-        source: "usb",
+        source,
         fields: {
           airspeed: reading(null, "Sensor de velocidad de aire pendiente", "unavailable"),
-          groundSpeed: reading(groundSpeedMps == null ? null : groundSpeedMps * KNOTS_PER_MPS, "Sin velocidad GNSS vigente"),
-          pitch: reading(currentAttitude?.pitchDeg, bmiNotice),
-          roll: reading(currentAttitude?.rollDeg, bmiNotice),
-          altitude: reading(altitude, altitudeNotice),
-          heading: reading(usableHeading ? (currentAttitude.yawDeg + 360) % 360 : null,
-            currentAttitude ? "Guiñada indefinida cerca de la vertical" : bmiNotice),
-          turnRate: reading(bmi160?.ok ? turn : null, "Sin indicación de viraje vigente"),
-          verticalSpeed: reading(verticalSpeedFpm, bmp388?.asl_ok ? "Calculando velocidad vertical" : "Sin dato vigente del BMP388"),
-          slip: reading(bmi160?.ok ? slip : null, "Sin indicación de bola vigente")
+          groundSpeed: indication("groundSpeed", "Sin velocidad GNSS vigente",
+            gpsHasSpeed ? GPS_STALE_AFTER_MS : GPS_HOLD_MS, gpsHasSpeed ? GPS_HOLD_MS : GPS_MISSING_RETAINED_MS),
+          pitch: indication("pitch", bmiNotice),
+          roll: indication("roll", bmiNotice),
+          altitude: indication(heightKey, altitudeNotice),
+          heading,
+          turnRate: indication("turn", "Sin indicación de viraje vigente"),
+          verticalSpeed: indication("vsi", bmp388?.asl_ok ? "Calculando velocidad vertical" : "Sin dato vigente del BMP388"),
+          slip: indication("slip", "Sin indicación de bola vigente")
         },
         bmp388,
         bmi160,
         gps: currentGps,
+        magnetometer: currentMag,
         attitude: currentAttitude,
         verticalSpeedFpm
       };
     }
 
     reset();
-    return { ingest, read, reset };
+    return { ingest, read, reset, save, restore };
   }
 
-  return { createDecoder, createTelemetry };
+  return { createDecoder, createTelemetry, decodeRecordedGps: data => decodeGps(data, false) };
 })();

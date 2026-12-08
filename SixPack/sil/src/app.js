@@ -71,32 +71,51 @@
   const usbUi = Object.fromEntries(Object.entries({
     silButton: "mode-sil", usbButton: "mode-usb", controls: "usb-controls", charts: "usb-charts",
     connect: "usb-connect", disconnect: "usb-disconnect", connection: "usb-connection",
-    altitude: "usb-altitude-mode", barometer: "usb-bmp-status", imu: "usb-imu-status"
+    sensors: "sensor-controls", altitude: "usb-altitude-mode", barometer: "usb-bmp-status", imu: "usb-imu-status",
+    heading: "usb-hi-note"
+  }).map(([key, id]) => [key, document.getElementById(id)]));
+  const csvUi = Object.fromEntries(Object.entries({
+    button: "mode-csv", controls: "csv-controls", file: "csv-file", status: "csv-status",
+    play: "csv-play", restart: "csv-restart", progress: "csv-progress", time: "csv-time",
+    quality: "csv-quality", coverage: "csv-coverage", dropped: "csv-dropped", missed: "csv-missed",
+    bmpOverruns: "csv-bmp-overruns", bmiErrors: "csv-bmi-errors", gap: "csv-gap"
   }).map(([key, id]) => [key, document.getElementById(id)]));
   const gpsUi = Object.fromEntries(Object.entries({
     panel: "usb-gps", status: "usb-gps-fix", latitude: "gps-latitude", longitude: "gps-longitude",
     altitude: "gps-altitude", speed: "gps-speed", utc: "gps-utc", satellites: "gps-satellites", hdop: "gps-hdop",
-    course: "gps-course", needle: "gps-needle", courseNote: "gps-course-note", diagnostics: "gps-diagnostics"
+    course: "gps-course", needle: "gps-needle", courseNote: "gps-course-note", diagnostics: "gps-diagnostics",
+    magnetometer: "usb-mag-reading", magneticHeading: "usb-mag-heading"
   }).map(([key, id]) => [key, document.getElementById(id)]));
   const silSections = ["sil-controls", "sil-verification", "sil-log"].map(id => document.getElementById(id));
-  const usbNotes = ["usb-asi-note", "usb-hi-note"].map(id => document.getElementById(id));
-  const usbTelemetry = window.SixPackUsbTelemetry.createTelemetry();
+  const usbNotes = [document.getElementById("usb-asi-note"), usbUi.heading];
+  const headingNotes = {
+    relative: "Guiñada relativa · Buscando referencia magnética",
+    magnetic: "Rumbo magnético fusionado · Preliminar",
+    gyro: "Por giro · Referencia magnética sin actualizar"
+  };
+  const usbTimeline = window.SixPackIndicationTimeline.create("usb");
+  const usbTelemetry = window.SixPackUsbTelemetry.createTelemetry("usb", usbTimeline.append);
+  const emptyCsvTelemetry = window.SixPackUsbTelemetry.createTelemetry("csv");
   const usbCharts = window.SixPackUsbCharts.create();
   const usbAvailable = window.SixPackUsbSerial.isUsbSerialAvailable();
   let usbDecoder = window.SixPackUsbTelemetry.createDecoder();
-  let usbMode = false;
+  let mode = "sil";
   let usbState = "disconnected";
+  let csvPlayback = null;
+  let csvLoading = false;
+  let csvSeeking = false;
+  let csvAnimating = false;
   const usbSerial = new window.SixPackUsbSerial.UsbSerialSource({ onLine: receiveUsbLine, onDisconnect: loseUsbConnection });
 
   // Esta función es el único punto de entrada de datos para el tablero.
   function acceptSnapshot(snapshot) {
     const signature = Object.entries(snapshot.fields)
-      .map(([key, field]) => `${key}:${field.valid}:${field.value}:${field.reason || field.error}`)
+      .map(([key, field]) => `${key}:${field.valid}:${field.value}:${field.retained}:${field.reference}:${field.calibrated}:${field.reason || field.error}`)
       .concat(snapshot.source).join("|");
     targetSnapshot = snapshot;
     if (signature === targetSignature) return;
     targetSignature = signature;
-    if (snapshot.source === "usb") {
+    if (snapshot.source === "usb" || snapshot.source === "csv") {
       requestFrame();
       return;
     }
@@ -119,7 +138,7 @@
   }
 
   function updateFromManual() {
-    if (usbMode) return;
+    if (mode !== "sil") return;
     const source = dynamic.state === "idle" ? "manual" : "dynamic";
     acceptSnapshot(window.SixPackState.readManual(form, effectiveLoss(), source));
   }
@@ -146,7 +165,7 @@
     const elapsed = previousFrameTime ? Math.min(Math.max(time - previousFrameTime, 0), 100) : 16;
     previousFrameTime = time;
     const responseTime = dynamic.state === "playing" ? 90 : 220;
-    const fraction = snapNextFrame || usbMode || reducedMotion?.matches || dynamic.state === "paused"
+    const fraction = snapNextFrame || mode !== "sil" || reducedMotion?.matches || dynamic.state === "paused"
       ? 1 : 1 - Math.exp(-elapsed / responseTime);
     snapNextFrame = false;
     let moving = false;
@@ -220,10 +239,12 @@
     dynamicStart.textContent = dynamic.state === "paused" ? "Continuar" : dynamic.state === "finished" ? "Iniciar de nuevo" : "Iniciar";
     dynamicStart.disabled = dynamic.state === "playing";
     dynamicPause.disabled = dynamic.state !== "playing";
-    sourceLabel.textContent = usbMode ? "FUENTE: USB CDC" : dynamic.state === "idle" ? "FUENTE: MANUAL" : "FUENTE: SECUENCIA DINÁMICA";
-    topbarSource.textContent = usbMode ? "USB EN VIVO" : dynamic.state === "idle" ? "ENTRADA MANUAL" : "SECUENCIA DINÁMICA";
-    topbarRate.textContent = usbMode ? "CDC · 20/10 Hz NOMINALES" : "MUESTREO 10 Hz";
-    presentationPause.hidden = !presentation || usbMode || !["playing", "paused"].includes(dynamic.state);
+    sourceLabel.textContent = mode === "usb" ? "FUENTE: USB CDC" : mode === "csv" ? "FUENTE: REGISTRO SD"
+      : dynamic.state === "idle" ? "FUENTE: MANUAL" : "FUENTE: SECUENCIA DINÁMICA";
+    topbarSource.textContent = mode === "usb" ? "USB EN VIVO" : mode === "csv" ? "REGISTRO SD"
+      : dynamic.state === "idle" ? "ENTRADA MANUAL" : "SECUENCIA DINÁMICA";
+    topbarRate.textContent = mode === "usb" ? "CDC · 20/10 Hz NOMINALES" : mode === "csv" ? "CSV V5" : "MUESTREO 10 Hz";
+    presentationPause.hidden = !presentation || mode !== "sil" || !["playing", "paused"].includes(dynamic.state);
     presentationPause.textContent = dynamic.state === "playing" ? "Pausar" : "Continuar";
     updateScenarioButtons();
   }
@@ -238,15 +259,20 @@
     usbUi.connect.disabled = !usbAvailable || busy || state === "connected";
     usbUi.disconnect.disabled = state !== "connected";
     usbUi.silButton.disabled = busy;
+    csvUi.button.disabled = busy;
     updateText(usbUi.connection, message);
   }
 
-  function renderGps(gps) {
+  const bearingText = tenths => tenths == null ? "—" : `${((tenths % 3600) / 10).toFixed(1)}°`;
+
+  function renderGps(gps, magnetometer) {
     const fix = gps?.fix;
     const hasPosition = fix?.latitudeDeg != null;
     const fixed = (value, digits, unit = "") => value == null ? "—" : `${value.toFixed(digits)}${unit}`;
-    updateText(gpsUi.status, !gps ? "Sin trama GPS reciente" : !gps.protocol ? "UART · sin navegación reciente"
-      : `${gps.protocol} · ${hasPosition ? "Posición válida" : "Sin posición"}`);
+    const absent = mode === "csv" ? "Sin publicación GPS vigente" : "Sin trama GPS reciente";
+    const missingNavigation = mode === "csv" || !gps ? absent : "UART · sin navegación reciente";
+    updateText(gpsUi.status, gps?.protocol ? `${gps.protocol} · ${hasPosition ? "Posición válida" : "Sin posición"}`
+      : missingNavigation);
     gpsUi.status.classList.toggle("has-fix", hasPosition);
     updateText(gpsUi.latitude, fixed(fix?.latitudeDeg, 7, "°"));
     updateText(gpsUi.longitude, fixed(fix?.longitudeDeg, 7, "°"));
@@ -260,9 +286,12 @@
     const course = speed >= COURSE_MIN_SPEED_MPS ? fix.courseDeg : null;
     gpsUi.needle.hidden = course == null;
     if (course != null) gpsUi.needle.setAttribute("style", `transform: rotate(${course}deg)`);
-    updateText(gpsUi.course, course == null ? "—" : `${((Math.round(course * 10) % 3600) / 10).toFixed(1)}°`);
+    updateText(gpsUi.course, bearingText(course == null ? null : Math.round(course * 10)));
     updateText(gpsUi.courseNote, course != null ? "Norte verdadero" : speed != null && speed < COURSE_MIN_SPEED_MPS
       ? `Velocidad inferior a ${COURSE_MIN_SPEED_MPS} m/s` : "Curso sin determinar");
+    gpsUi.magnetometer.hidden = mode !== "usb";
+    const heading = magnetometer?.planarHeadingDeg;
+    updateText(gpsUi.magneticHeading, bearingText(heading == null ? null : Math.round(heading * 10)));
 
     const link = gps?.diagnostics;
     gpsUi.diagnostics.hidden = !link;
@@ -271,31 +300,103 @@
     }
   }
 
-  function refreshUsb() {
-    const now = window.performance.now();
-    const snapshot = usbTelemetry.read(now, usbUi.altitude.value);
+  function renderSensors(snapshot) {
     acceptSnapshot(snapshot);
-    const { bmp388, bmi160, attitude } = snapshot;
-    updateText(usbUi.barometer, bmp388
-      ? `Estándar ${bmp388.asl_ok ? "válida" : "sin dato"} · Relativa ${bmp388.rel_ok ? "válida" : "sin dato"}`
-      : "Sin trama reciente");
-    updateText(usbUi.imu, bmi160?.ok
+    const { bmp388, bmi160, attitude, fields } = snapshot;
+    const missing = mode === "csv" ? "Sin muestra vigente" : "Sin trama reciente";
+    const barometerStatus = bmp388
+      ? `Estándar ${bmp388.asl_ok ? "válida" : "sin dato"} · Relativa ${bmp388.rel_ok ? "válida" : "sin dato"}` : missing;
+    const imuStatus = bmi160?.ok
       ? bmi160.sat ? "Saturación de ejes" : attitude?.gyroOnly ? "Actitud por giro" : attitude ? "Actitud disponible" : "Estimando actitud"
-      : bmi160 ? "Muestra inválida" : "Sin trama reciente");
+      : bmi160 ? "Muestra inválida" : missing;
+    updateText(usbUi.barometer, fields.altitude.retained || fields.verticalSpeed.retained ? "Última lectura retenida" : barometerStatus);
+    updateText(usbUi.imu, fields.pitch.retained || fields.turnRate.retained || fields.slip.retained ? "Última lectura retenida" : imuStatus);
+    const heading = fields.heading;
+    const referenceNote = heading.reference === "magnetic" && heading.calibrated
+      ? "Rumbo magnético fusionado · Calibración de banco" : headingNotes[heading.reference ?? "relative"];
+    const headingNote = mode === "csv" ? "Guiñada relativa · Con deriva"
+      : heading.retained ? "Último rumbo retenido"
+      : heading.valid ? referenceNote : "Esperando rumbo del BMI160";
+    updateText(usbUi.heading, headingNote);
+    if (!presentation) renderGps(snapshot.gps, snapshot.magnetometer);
+  }
+
+  function refreshUsb() {
+    if (mode !== "usb") return;
+    const now = window.performance.now();
+    const altitudeMode = usbUi.altitude.value;
+    const raw = usbTelemetry.read(now, altitudeMode);
+    const snapshot = usbTimeline.project(raw, altitudeMode, now);
+    renderSensors(snapshot);
     const ready = snapshot.fields.altitude.valid && snapshot.fields.pitch.valid;
-    const dataStatus = usbState === "connected" ? (ready ? "TELEMETRÍA EN VIVO" : "TELEMETRÍA INCOMPLETA") : {
+    const retained = Object.values(snapshot.fields).some(field => field.retained);
+    const dataStatus = usbState === "connected" ? (retained ? "LECTURAS RETENIDAS"
+      : ready ? "TELEMETRÍA EN VIVO" : "TELEMETRÍA INCOMPLETA") : {
       disconnected: "USB SIN CONEXIÓN", connecting: "CONECTANDO USB", disconnecting: "CERRANDO USB"
     }[usbState];
     updateText(status, dataStatus);
-    status.classList.toggle("status-error", !ready);
-    if (!presentation) {
-      renderGps(snapshot.gps);
-      usbCharts.render(snapshot, now);
+    status.classList.toggle("status-error", retained || !ready);
+    if (!presentation) usbCharts.render(raw, now);
+  }
+
+  function refreshCsv() {
+    if (mode !== "csv") return;
+    const reading = csvPlayback?.read(usbUi.altitude.value);
+    renderSensors(reading?.snapshot ?? emptyCsvTelemetry.read(0, usbUi.altitude.value));
+    const state = reading?.state;
+    csvAnimating = state === "playing";
+    const playable = Boolean(reading?.duration) && !csvLoading;
+    csvUi.play.disabled = csvUi.restart.disabled = csvUi.progress.disabled = !playable;
+    updateText(csvUi.play, state === "playing" ? "Pausar" : "Reproducir");
+    csvUi.progress.max = String(reading?.duration ?? 0);
+    if (!csvSeeking) csvUi.progress.value = String(reading?.elapsed ?? 0);
+    updateText(csvUi.time, reading ? `${reading.elapsed.toFixed(2)} / ${reading.duration.toFixed(2)} s` : "—");
+    const stateLabel = { idle: "CSV LISTO", playing: "REPRODUCIENDO CSV", paused: "CSV EN PAUSA", finished: "FIN DEL REGISTRO" };
+    updateText(status, csvLoading ? "LEYENDO CSV" : state ? stateLabel[state] : "SELECCIONA UN CSV");
+    status.classList.toggle("status-error", !reading && !csvLoading);
+    const gap = reading?.gap;
+    csvUi.gap.hidden = !gap;
+    if (gap) {
+      const seconds = (gap.durationMs / 1000).toLocaleString("es-MX", { maximumFractionDigits: 3 });
+      updateText(csvUi.gap, `Hueco de ${seconds} s entre filas · ${gap.slots.toLocaleString("es-MX")} intervalos sin fila`);
+    }
+  }
+
+  async function loadCsv() {
+    const file = csvUi.file.files?.[0];
+    if (!file || csvLoading) return;
+    csvPlayback?.pause();
+    csvSeeking = false;
+    csvLoading = true;
+    csvUi.file.disabled = true;
+    csvUi.quality.hidden = true;
+    updateText(csvUi.status, `Leyendo ${file.name}…`);
+    refreshCsv();
+    try {
+      csvPlayback = await window.SixPackCsvReplay.createAsync(await file.text(), () => window.performance.now(),
+        () => new Promise(resolve => window.setTimeout(resolve, 0)));
+      const tail = csvPlayback.incompleteTail ? " · última fila incompleta omitida" : "";
+      updateText(csvUi.status, `${file.name} · ${csvPlayback.rowCount.toLocaleString("es-MX")} filas${tail}`);
+      const { quality, rowCount } = csvPlayback;
+      const coverage = (rowCount / quality.slots).toLocaleString("es-MX", { style: "percent", maximumFractionDigits: 1 });
+      updateText(csvUi.coverage, `${coverage} de los intervalos tienen fila en este CSV.`);
+      for (const key of ["dropped", "missed", "bmpOverruns", "bmiErrors"]) {
+        updateText(csvUi[key], quality[key].toLocaleString("es-MX"));
+      }
+      csvUi.quality.hidden = false;
+    } catch (error) {
+      csvPlayback = null;
+      updateText(csvUi.status, error.message);
+    } finally {
+      csvLoading = false;
+      csvUi.file.disabled = false;
+      csvUi.file.value = "";
+      refreshCsv();
     }
   }
 
   function receiveUsbLine(line) {
-    if (!usbMode || !["connecting", "connected"].includes(usbState)) return;
+    if (mode !== "usb" || !["connecting", "connected"].includes(usbState)) return;
     const frame = usbDecoder.decodeLine(line);
     if (!frame) return;
     const now = window.performance.now();
@@ -304,14 +405,19 @@
   }
 
   function loseUsbConnection() {
-    usbTelemetry.reset();
+    resetUsbReadings();
     setUsbState("disconnected", "Se perdió la conexión. Vuelve a conectar la placa.");
-    if (usbMode) refreshUsb();
+    refreshUsb();
+  }
+
+  function resetUsbReadings() {
+    usbTelemetry.reset();
+    usbTimeline.reset();
   }
 
   async function connectUsb() {
-    if (!usbMode || !usbAvailable || usbState !== "disconnected") return;
-    usbTelemetry.reset();
+    if (mode !== "usb" || !usbAvailable || usbState !== "disconnected") return;
+    resetUsbReadings();
     usbCharts.reset();
     usbDecoder = window.SixPackUsbTelemetry.createDecoder();
     setUsbState("connecting", "Selecciona el puerto de la STM32.");
@@ -320,7 +426,7 @@
       await usbSerial.connect();
       if (usbState === "connecting") setUsbState("connected", "Puerto CDC conectado");
     } catch (error) {
-      usbTelemetry.reset();
+      resetUsbReadings();
       const message = error.name === "NotFoundError" ? "Selección de puerto cancelada."
         : `No se pudo abrir el puerto. Si está ocupado, cierra el otro monitor. ${error.message}`;
       setUsbState("disconnected", message);
@@ -331,7 +437,7 @@
   async function disconnectUsb() {
     if (usbState !== "connected") return;
     setUsbState("disconnecting", "Cerrando el puerto CDC…");
-    usbTelemetry.reset();
+    resetUsbReadings();
     refreshUsb();
     try {
       await usbSerial.disconnect();
@@ -342,20 +448,29 @@
     refreshUsb();
   }
 
-  function setMode(useUsb) {
-    if (usbMode === useUsb) return;
-    if (useUsb) pauseDynamic();
-    usbMode = useUsb;
-    usbUi.silButton.setAttribute("aria-pressed", String(!useUsb));
-    usbUi.usbButton.setAttribute("aria-pressed", String(useUsb));
-    usbUi.controls.hidden = usbUi.charts.hidden = gpsUi.panel.hidden = !useUsb;
-    updateText(speedCode, useUsb ? "GS" : "ASI");
-    updateText(speedTitle, useUsb ? "VELOCIDAD SOBRE EL SUELO" : "VELOCIDAD AÉREA");
-    speedCard.setAttribute("aria-label", useUsb ? "Velocidad sobre el suelo" : "Indicador de velocidad aérea");
-    for (const section of silSections) section.hidden = useUsb;
-    for (const note of usbNotes) note.hidden = !useUsb;
+  function setMode(nextMode) {
+    if (mode === nextMode) return;
+    if (nextMode !== "sil") pauseDynamic();
+    if (mode === "csv") {
+      csvPlayback?.pause();
+      csvSeeking = false;
+    }
+    mode = nextMode;
+    const useSensors = mode !== "sil";
+    usbUi.silButton.setAttribute("aria-pressed", String(!useSensors));
+    usbUi.usbButton.setAttribute("aria-pressed", String(mode === "usb"));
+    csvUi.button.setAttribute("aria-pressed", String(mode === "csv"));
+    usbUi.controls.hidden = usbUi.charts.hidden = mode !== "usb";
+    csvUi.controls.hidden = mode !== "csv";
+    usbUi.sensors.hidden = gpsUi.panel.hidden = !useSensors;
+    updateText(speedCode, useSensors ? "GS" : "ASI");
+    updateText(speedTitle, useSensors ? "VELOCIDAD SOBRE EL SUELO" : "VELOCIDAD AÉREA");
+    speedCard.setAttribute("aria-label", useSensors ? "Velocidad sobre el suelo" : "Indicador de velocidad aérea");
+    for (const section of silSections) section.hidden = useSensors;
+    for (const note of usbNotes) note.hidden = !useSensors;
     updateDynamicUi();
-    if (useUsb) refreshUsb();
+    if (mode === "usb") refreshUsb();
+    else if (mode === "csv") refreshCsv();
     else updateFromManual();
     renderNow(true);
   }
@@ -618,18 +733,43 @@
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && dynamic.state === "playing") pauseDynamic();
+    if (document.hidden && mode === "csv") csvPlayback?.pause();
   });
   presentationToggle.addEventListener("click", () => setPresentation(!presentation));
   presentationPause.addEventListener("click", () => dynamic.state === "playing" ? pauseDynamic() : startDynamic());
 
-  usbUi.usbButton.addEventListener("click", () => setMode(true));
+  usbUi.usbButton.addEventListener("click", () => setMode("usb"));
   usbUi.silButton.addEventListener("click", async () => {
     await disconnectUsb();
-    setMode(false);
+    setMode("sil");
+  });
+  csvUi.button.addEventListener("click", async () => {
+    await disconnectUsb();
+    setMode("csv");
   });
   usbUi.connect.addEventListener("click", connectUsb);
   usbUi.disconnect.addEventListener("click", disconnectUsb);
-  usbUi.altitude.addEventListener("change", refreshUsb);
+  usbUi.altitude.addEventListener("change", () => {
+    refreshUsb();
+    refreshCsv();
+  });
+  csvUi.file.addEventListener("change", loadCsv);
+  csvUi.play.addEventListener("click", () => {
+    if (!csvPlayback) return;
+    if (csvPlayback.read(usbUi.altitude.value).state === "playing") csvPlayback.pause();
+    else csvPlayback.play();
+    refreshCsv();
+  });
+  csvUi.restart.addEventListener("click", () => {
+    csvPlayback?.seek(0);
+    refreshCsv();
+  });
+  csvUi.progress.addEventListener("input", () => { csvSeeking = true; });
+  csvUi.progress.addEventListener("change", () => {
+    csvSeeking = false;
+    csvPlayback?.seek(Number(csvUi.progress.value));
+    refreshCsv();
+  });
 
   for (const button of scenarioButtons) button.addEventListener("click", () => applyScenario(button.dataset.scenario));
   dynamicProfile.addEventListener("change", () => stopDynamic("Listo para iniciar"));
@@ -681,8 +821,18 @@
   loadTests();
   updateFromManual();
   window.setInterval(() => {
-    if (usbMode) refreshUsb();
+    if (mode === "usb") refreshUsb();
+    else if (mode === "csv") refreshCsv();
     else if (dynamic.state === "playing") tickDynamic();
     else updateFromManual();
   }, 100);
+  window.setInterval(() => {
+    const altitudeMode = usbUi.altitude.value;
+    if (mode === "usb" && usbState === "connected") {
+      const now = window.performance.now();
+      acceptSnapshot(usbTimeline.project(usbTelemetry.read(now, altitudeMode), altitudeMode, now));
+    } else if (mode === "csv" && csvAnimating) {
+      acceptSnapshot(csvPlayback.read(altitudeMode).snapshot);
+    }
+  }, 1000 / 30);
 })();

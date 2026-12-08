@@ -4,6 +4,7 @@
 #include "bmi160.h"
 #include "bz251.h"
 #include "main.h"
+#include "qmc5883.h"
 #include "sd_export.h"
 #include "usart2.h"
 
@@ -15,6 +16,7 @@
 
 #define TELEMETRY_PERIOD_US 50000U
 #define GPS_TELEMETRY_PERIOD_US 100000U
+#define MAG_TELEMETRY_PERIOD_US 100000U
 #define COMMAND_LIMIT 32U
 #define TELEMETRY_FRAME_BYTES 512U
 
@@ -27,17 +29,20 @@ volatile uint32_t g_usb_frame_count;
 volatile uint32_t g_usb_drop_count;
 volatile uint32_t g_usb_imu_drop_count;
 volatile uint32_t g_usb_gps_drop_count;
+volatile uint32_t g_usb_mag_drop_count;
 volatile uint32_t g_usb_zero_count;
 volatile uint32_t g_usb_command_error_count;
 
 static uint32_t last_tx_us;
 static uint32_t last_gps_tx_us;
+static uint32_t last_mag_tx_us;
 static uint32_t sequence;
 static uint32_t command_length;
 static uint32_t command_overflow;
 static char command[COMMAND_LIMIT];
 static bool imu_streaming;
 static bool gps_streaming;
+static bool mag_streaming;
 
 /* Private development VID/PID, not a production USB identity. */
 static const tusb_desc_device_t device_descriptor = {
@@ -95,6 +100,7 @@ void tud_cdc_line_state_cb(uint8_t interface, bool dtr, bool rts)
     if (!dtr) {
         imu_streaming = false;
         gps_streaming = false;
+        mag_streaming = false;
     }
 }
 
@@ -109,11 +115,13 @@ void SerialOutput_Init(void)
     g_usb_ready = g_usb_error = g_usb_mounted = g_usb_connected = 0U;
     g_usb_irq_count = g_usb_frame_count = g_usb_drop_count = 0U;
     g_usb_imu_drop_count = g_usb_gps_drop_count = 0U;
+    g_usb_mag_drop_count = 0U;
     g_usb_zero_count = g_usb_command_error_count = 0U;
     sequence = command_length = command_overflow = 0U;
     imu_streaming = false;
     gps_streaming = false;
-    last_gps_tx_us = last_tx_us = Platform_TimeUs();
+    mag_streaming = false;
+    last_mag_tx_us = last_gps_tx_us = last_tx_us = Platform_TimeUs();
     g_usb_error = Platform_USB_Init();
     if (g_usb_error != 0U) return; /* Acquisition still runs if USB clock fails. */
     NVIC_SetPriority(OTG_FS_IRQn, 10U); /* Below sensor EXTI0 (8), above TIM2 (15). */
@@ -146,6 +154,10 @@ static void ReceiveCommands(void)
                 gps_streaming = g_usb_connected != 0U;
             } else if (strcmp(command, "GPS OFF") == 0) {
                 gps_streaming = false;
+            } else if (strcmp(command, "MAG ON") == 0) {
+                mag_streaming = g_usb_connected != 0U;
+            } else if (strcmp(command, "MAG OFF") == 0) {
+                mag_streaming = false;
             } else if (!SdExport_Request(command)) {
                 ++g_usb_command_error_count;
             }
@@ -242,6 +254,39 @@ static void SendGps(void)
     }
 }
 
+static void SendMag(void)
+{
+    const qmc5883_sample_t sample = g_qmc5883_sample;
+    const qmc5883_status_t status = g_qmc5883_status;
+    const uint32_t age = g_tim2_irq_count - sample.time_ms;
+    const bool fresh = sample.valid && age < QMC5883_FRESH_MS;
+    char axes[26] = "null";
+    char heading[6] = "null";
+    if (fresh) {
+        (void)snprintf(axes, sizeof axes, "[%d,%d,%d]", (int)sample.axes[0],
+                       (int)sample.axes[1], (int)sample.axes[2]);
+        const int16_t x = sample.axes[0];
+        const int16_t y = sample.axes[1];
+        if (x != 0 || y != 0) {
+            /* Level sensor with +X forward, +Y left and +Z up. Raw field only. */
+            const long centidegrees = lroundf(atan2f((float)y, (float)x) * (18000.0f / 3.141592654f));
+            const unsigned long wrapped = (36000UL + (unsigned long)centidegrees) % 36000UL;
+            (void)snprintf(heading, sizeof heading, "%lu", wrapped);
+        }
+    }
+    char line[192];
+    const int length = snprintf(line, sizeof line,
+        "{\"mag\":1,\"seq\":%lu,\"ms\":%lu,\"age_ms\":%ld,\"ok\":%u,"
+        "\"model\":%u,\"err\":%u,\"errors\":%lu,\"drops\":%lu,\"b_lsb\":%s,\"heading_cdeg\":%s}\n",
+        (unsigned long)sample.sequence, (unsigned long)sample.time_ms,
+        fresh ? (long)age : -1L, fresh ? 1U : 0U, (unsigned)status.model,
+        (unsigned)status.error, (unsigned long)status.errors, (unsigned long)g_usb_mag_drop_count, axes, heading);
+    if (length <= 0 || tud_cdc_write_available() < (uint32_t)length + TELEMETRY_FRAME_BYTES ||
+        !SendTelemetry(line, length, sizeof line)) {
+        ++g_usb_mag_drop_count;
+    }
+}
+
 void SerialOutput_Poll(void)
 {
     if (g_usb_ready == 0U) return;
@@ -251,6 +296,7 @@ void SerialOutput_Poll(void)
     if (g_usb_connected == 0U) {
         imu_streaming = false;
         gps_streaming = false;
+        mag_streaming = false;
     }
     ReceiveCommands();
     const uint32_t now = Platform_TimeUs();
@@ -260,6 +306,10 @@ void SerialOutput_Poll(void)
             (uint32_t)(now - last_gps_tx_us) >= GPS_TELEMETRY_PERIOD_US) {
             last_gps_tx_us = now;
             SendGps();
+        } else if (mag_streaming && since_legacy_us >= TELEMETRY_PERIOD_US / 2U &&
+                   (uint32_t)(now - last_mag_tx_us) >= MAG_TELEMETRY_PERIOD_US) {
+            last_mag_tx_us = now;
+            SendMag();
         }
         return;
     }

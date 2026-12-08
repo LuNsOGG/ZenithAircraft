@@ -21,6 +21,7 @@
 #include "bmi160.h"
 #include "bz251.h"
 #include "i2c1.h"
+#include "qmc5883.h"
 #include "sd_export.h"
 #include "sd_logger.h"
 #include "serial_output.h"
@@ -456,6 +457,7 @@ int main(void)
     Platform_TimerInit();
     Platform_SPI_Init();
     I2c1_Init();
+    Qmc5883_Init();
     Platform_DataReadyInit();
     Application_Init(Platform_SPI_Read, Platform_SPI_Write, g_tim2_irq_count);
     Bmi160_Init(g_tim2_irq_count);
@@ -473,5 +475,6 @@ int main(void)
         ServiceRealtime(g_tim2_irq_count);
         SdLogger_Poll();
         SdExport_Poll();
+        Qmc5883_Poll(g_tim2_irq_count);
     }
 }

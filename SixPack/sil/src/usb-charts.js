@@ -24,7 +24,7 @@ window.SixPackUsbCharts = (() => {
     function record(kind, snapshot, now) {
       if (kind === "bmp388") {
         recordPoint(charts.altitude, now, altitudeValues(snapshot.bmp388));
-        recordPoint(charts.vsi, now, [verticalSpeed(snapshot)]);
+        recordPoint(charts.vsi, now, [snapshot.verticalSpeedFpm]);
       } else if (kind === "bmi160") {
         recordPoint(charts.accel, now, imuValues(snapshot.bmi160, "a_mm_s2", 0));
         recordPoint(charts.gyro, now, imuValues(snapshot.bmi160, "g_mdps", 3));
@@ -37,7 +37,7 @@ window.SixPackUsbCharts = (() => {
     function render(snapshot, now) {
       const values = {
         altitude: altitudeValues(snapshot.bmp388),
-        vsi: [verticalSpeed(snapshot)],
+        vsi: [snapshot.verticalSpeedFpm],
         accel: imuValues(snapshot.bmi160, "a_mm_s2", 0),
         gyro: imuValues(snapshot.bmi160, "g_mdps", 3),
         "gps-speed": [snapshot.gps?.fix?.speedMps],
@@ -58,10 +58,6 @@ window.SixPackUsbCharts = (() => {
 
   function altitudeValues(frame) {
     return [frame?.rel_ok ? frame.rel : null, frame?.asl_ok ? frame.asl : null];
-  }
-
-  function verticalSpeed(snapshot) {
-    return snapshot.fields.verticalSpeed.valid ? snapshot.fields.verticalSpeed.value : null;
   }
 
   function imuValues(frame, key, bitOffset) {

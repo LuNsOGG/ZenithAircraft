@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from telemetry import Decoder, parse_line
+from telemetry import Decoder, MagFrame, parse_line
 
 
 def line(**updates):
@@ -50,6 +50,28 @@ class GnssTelemetryTest(unittest.TestCase):
         frames = decoder.feed(message[65:] + (b"a" * 600) + b"\n{\n" + line(seq=13))
         self.assertEqual([frame.sequence for frame in frames], [12, 13])
         self.assertEqual(decoder.errors, 2)
+
+    def test_magnetometer_is_independent_of_the_fix(self):
+        sample = dict(mag=1, seq=12, ms=130, age_ms=4, ok=1, model=1, err=0,
+                      errors=0, drops=0, b_lsb=[-321, 0, 275], heading_cdeg=18000)
+        decoder = Decoder()
+        gps, mag = decoder.feed(line(proto=2, valid=16, sv=0) + json.dumps(sample).encode() + b"\n")
+        self.assertIsNone(gps.latitude_deg)
+        self.assertIsInstance(mag, MagFrame)
+        self.assertEqual((mag.model, mag.axes_lsb), ("QMC5883L", (-321, 0, 275)))
+        self.assertEqual(mag.heading_deg, 180)
+        for invalid in (-1, 36000, 0.5, True):
+            with self.subTest(heading=invalid), self.assertRaises(ValueError):
+                parse_line(json.dumps(dict(sample, heading_cdeg=invalid)).encode())
+        sample.pop("heading_cdeg")
+        self.assertIsNone(parse_line(json.dumps(sample).encode()).heading_deg)
+        sample.update(ok=0, age_ms=-1, err=3, b_lsb=None)
+        self.assertIsNone(parse_line(json.dumps(sample).encode()).axes_lsb)
+        with self.assertRaises(ValueError):
+            parse_line(json.dumps(dict(sample, heading_cdeg=0)).encode())
+        sample["b_lsb"] = [0, 0, 0]
+        with self.assertRaises(ValueError):
+            parse_line(json.dumps(sample).encode())
 
 
 if __name__ == "__main__":

@@ -11,7 +11,8 @@ const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
 const scripts = [...html.matchAll(/<script defer src="([^"]+)"/g)].map(match => match[1]);
 
 function harness(options = {}) {
-  let now = 0, frameTime = 0, nextFrame = 0, ticker, drawn, exported;
+  let now = 0, frameTime = 0, nextFrame = 0, drawn, exported;
+  const tickers = [];
   const frames = new Map();
   const storage = new Map(options.storage || []);
   const documentEvents = new Map();
@@ -100,7 +101,7 @@ function harness(options = {}) {
       performance: { now: () => now }, devicePixelRatio: 1, scrollY: 20,
       requestAnimationFrame: handler => { frames.set(++nextFrame, handler); return nextFrame; },
       cancelAnimationFrame: id => frames.delete(id),
-      setInterval: handler => { ticker = handler; }, setTimeout() {}, addEventListener() {}, scrollTo() {},
+      setInterval: handler => { tickers.push(handler); }, setTimeout() {}, addEventListener() {}, scrollTo() {},
       matchMedia: () => ({ matches: false }),
       localStorage: {
         getItem: key => storage.get(key) || null,
@@ -111,6 +112,8 @@ function harness(options = {}) {
     URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} }
   });
   for (const script of scripts) {
+    // Las tramas sintéticas conservan sus propios ejes y referencia de proa.
+    if (script === "src/magnetic-calibration.js" && !options.useInstalledCalibration) continue;
     if (script.endsWith("app.js")) {
       const instruments = context.window.SixPackInstruments;
       const original = instruments.renderAll;
@@ -139,7 +142,7 @@ function harness(options = {}) {
   flush();
   return {
     ids, inputs, groups, doc, storage, context, fireDocument, flush, renderCalls,
-    advance(ms) { now += ms; ticker(); flush(); },
+    advance(ms) { now += ms; for (const tick of tickers) tick(); flush(); },
     get drawn() { return drawn; }, get csv() { return csv; }, get exported() { return exported; }
   };
 }
@@ -285,9 +288,21 @@ async function run() {
     assert.ok(h.drawn.altitude.value < 5100);
     usb.onLine(JSON.stringify({ ...gps, seq: 6, ms: 584850, speed_mm_s: 0 }));
     h.advance(10);
-    assert.equal(h.drawn.groundSpeed.value, 0);
+    assert.ok(Math.abs(h.drawn.groundSpeed.value - 3.8877) < .001);
+    assert.equal(h.ids["gps-speed"].textContent, "0.00 m/s");
     assert.equal(h.ids["gps-needle"].hidden, true);
     assert.equal(h.ids["gps-course-note"].textContent, "Velocidad inferior a 1 m/s");
+    const mag = { mag: 1, seq: 7, ms: 584850, age_ms: 12, ok: 1, model: 1, err: 0, errors: 0,
+      drops: 0, b_lsb: [0, 400, 85], heading_cdeg: 9000 };
+    usb.onLine(JSON.stringify(mag));
+    h.advance(10);
+    assert.equal(h.ids["usb-mag-reading"].hidden, false);
+    assert.equal(h.ids["usb-mag-heading"].textContent, "270.0°");
+    assert.equal(h.ids["gps-course"].textContent, "—");
+    assert.match(h.ids["gauge-hi"].getAttribute("aria-label"), /guiñada relativa/);
+    usb.onLine(JSON.stringify({ ...mag, seq: 8, ms: 584950, b_lsb: [12000, 8, 85], heading_cdeg: 4 }));
+    h.advance(10);
+    assert.equal(h.ids["usb-mag-heading"].textContent, "0.0°");
 
     h.ids["usb-altitude-mode"].value = "rel";
     await h.ids["usb-altitude-mode"].dispatch("change");
@@ -297,6 +312,7 @@ async function run() {
     h.advance(501);
     assert.equal(h.drawn.altitude.valid, false);
     assert.equal(h.drawn.pitch.valid, false);
+    assert.equal(h.ids["usb-mag-heading"].textContent, "—");
     assert.equal(h.ids["usb-accel-values"].children[2].textContent, "Z —");
     assert.equal(h.drawn.groundSpeed.valid, true);
     h.advance(2000);
@@ -310,6 +326,254 @@ async function run() {
     assert.equal(h.ids["speed-code"].textContent, "ASI");
     assert.equal(h.ids["topbar-source"].textContent, "SECUENCIA DINÁMICA");
     assert.equal(h.drawn.airspeed.valid, true);
+  });
+  await check("El indicador USB muestra MAG y cambia a GIRO aunque el ángulo quede fijo", async () => {
+    const usb = {};
+    const h = harness({ usb });
+    await h.ids["mode-usb"].click();
+    await h.ids["usb-connect"].click();
+    for (let time = 0; time <= 650; time += 50) {
+      usb.onLine(JSON.stringify({ imu: 1, seq: time / 50, ms: time, age_ms: 0, ok: 1,
+        sat: 0, addr: 105, id: 209, state: 2, err: 0, errors: 0, drops: 0,
+        a_mm_s2: [0, 0, 9807], g_mdps: [0, 0, 0] }));
+      if (time <= 200 && time % 100 === 0) {
+        usb.onLine(JSON.stringify({ mag: 1, seq: time / 100, ms: time, age_ms: 0, ok: 1,
+          model: 1, err: 0, errors: 0, drops: 0, b_lsb: [0, -1200, 800], heading_cdeg: 27000 }));
+      }
+      h.advance(0);
+      if (time === 200) {
+        assert.equal(h.drawn.heading.value, 90);
+        assert.equal(h.drawn.heading.reference, "magnetic");
+        assert.equal(h.ids["usb-mag-heading"].textContent, "90.0°");
+        assert.match(h.ids["gauge-hi"].getAttribute("aria-label"), /rumbo magnético preliminar/);
+        assert.match(h.ids["usb-hi-note"].textContent, /fusionado/);
+        assert.ok(h.renderCalls.includes("MAG"));
+      }
+      if (time < 650) h.advance(50);
+    }
+    assert.equal(h.drawn.heading.value, 90);
+    assert.equal(h.drawn.heading.reference, "gyro");
+    assert.match(h.ids["gauge-hi"].getAttribute("aria-label"), /rumbo por giro/);
+    assert.match(h.ids["usb-hi-note"].textContent, /Por giro/);
+    assert.ok(h.renderCalls.includes("GIRO"));
+  });
+  const v5 = fs.readFileSync(path.resolve(root, "../../Zenith/firmware/stm32f407/sd/sixpack_log_v5.csv"), "utf8");
+  await check("El coordinador conserva la tasa al pasar por 90° de alabeo en USB y CSV", async () => {
+    const usb = {};
+    const h = harness({ usb });
+    await h.ids["mode-usb"].click();
+    await h.ids["usb-connect"].click();
+    const samples = [89, 100].map((degrees, i) => {
+      const roll = degrees * Math.PI / 180;
+      return { imu: 1, seq: i + 1, ms: 1000 + i * 50, age_ms: 0, ok: 1, sat: 0,
+        addr: 105, id: 209, state: 2, err: 0, errors: 0, drops: 0,
+        a_mm_s2: [Math.round(-9807 * Math.sin(roll)), 0, Math.round(9807 * Math.cos(roll))],
+        g_mdps: [10000, i * 220000, 0] };
+    });
+    usb.onLine(JSON.stringify(samples[0]));
+    h.advance(50);
+    assert.equal(h.drawn.slip.valid, true);
+    usb.onLine(JSON.stringify(samples[1]));
+    h.advance(50);
+    assert.equal(h.drawn.slip.valid, false);
+    assert.ok(h.drawn.turnRate.valid && h.drawn.turnRate.value > 0);
+    assert.match(h.ids["gauge-tc"].getAttribute("aria-label"), /viraje .* grados por segundo, bola sin dato/);
+    assert.ok(h.renderCalls.includes("BOLA SIN DATO"));
+
+    const [header, , , template] = v5.trimEnd().split(/\r?\n/);
+    const columns = header.split(",");
+    const rows = samples.map(({ seq, ms, a_mm_s2: [ax, ay, az], g_mdps: [gx, gy, gz] }) => {
+      const cells = template.split(",");
+      for (const [key, value] of Object.entries({ sequence: seq, time_us: ms * 1000,
+        imu_sequence: seq, imu_age_us: 0, imu_ax_mm_s2: ax, imu_ay_mm_s2: ay, imu_az_mm_s2: az,
+        imu_gx_mdeg_s: gx, imu_gy_mdeg_s: gy, imu_gz_mdeg_s: gz })) cells[columns.indexOf(key)] = value;
+      return cells.join(",");
+    });
+    await h.ids["mode-csv"].click();
+    h.ids["csv-file"].files = [{ name: "alabeo.csv", text: async () => [header, ...rows, ""].join("\n") }];
+    await h.ids["csv-file"].dispatch("change");
+    h.ids["csv-progress"].value = .05;
+    await h.ids["csv-progress"].dispatch("change");
+    h.flush();
+    assert.ok(h.drawn.roll.value > 90);
+    assert.equal(h.drawn.turnRate.valid, true);
+    assert.equal(h.drawn.slip.valid, false);
+    assert.match(h.ids["gauge-tc"].getAttribute("aria-label"), /viraje .* grados por segundo, bola sin dato/);
+  });
+
+  await check("La interpolación visual usa dos muestras válidas y conserva las tramas originales", async () => {
+    const usb = {};
+    const h = harness({ usb });
+    await h.ids["mode-usb"].click();
+    await h.ids["usb-connect"].click();
+    const baro = { v: 1, seq: 1, ms: 1000, p: 84000, t: 24, rel: 0, asl: 1500,
+      rel_ok: 1, asl_ok: 1, state: 3, elapsed: 3000, ref: 84000, n: 589, std: 0, hz: 195,
+      drops: 0, err: 0, overruns: 0, zero: 0 };
+    usb.onLine(JSON.stringify(baro));
+    h.advance(50);
+    usb.onLine(JSON.stringify({ ...baro, seq: 2, ms: 1050, rel_ok: 0, asl_ok: 0 }));
+    h.advance(50);
+    assert.equal(h.drawn.altitude.retained, undefined);
+    assert.equal(h.ids["usb-altitude-values"].children[1].textContent, "Estándar —");
+    usb.onLine(JSON.stringify({ ...baro, seq: 3, ms: 1100, asl: 1510 }));
+    h.advance(75);
+    const interpolated = (1500 + 5 * -Math.expm1(-100 / 180)) / 0.3048;
+    assert.ok(Math.abs(h.drawn.altitude.value - interpolated) < 1e-6);
+    assert.equal(h.ids["usb-altitude-values"].children[1].textContent, "Estándar 1510.0");
+    h.advance(149);
+    assert.equal(h.drawn.altitude.retained, undefined);
+    h.advance(1);
+    assert.equal(h.drawn.altitude.retained, true);
+    usb.onDisconnect(new Error("Puerto retirado"));
+    h.flush();
+    assert.equal(h.drawn.altitude.valid, false);
+
+    const [header, , , valid] = v5.trimEnd().split(/\r?\n/);
+    const columns = header.split(",");
+    function row(sequence, time, height) {
+      const cells = valid.split(",");
+      for (const [name, value] of Object.entries({ sequence, time_us: time,
+        bmp_sequence: sequence, bmp_age_us: 0, estimated_altitude_m: height })) {
+        cells[columns.indexOf(name)] = value;
+      }
+      return cells.join(",");
+    }
+    const csv = [header, row(1, 1000000, 1500), row(21, 1100000, 1510), row(81, 1400000, 1600), ""].join("\n");
+    const playback = h.context.window.SixPackCsvReplay.create(csv, () => 0);
+    playback.seek(.05);
+    const snapshot = playback.read().snapshot;
+    assert.ok(Math.abs(snapshot.fields.altitude.value - interpolated) < 1e-6);
+    assert.equal(snapshot.bmp388.asl, 1500);
+    playback.seek(.27);
+    const gap = playback.read().snapshot;
+    assert.equal(gap.fields.altitude.retained, true);
+    assert.ok(Math.abs(gap.fields.altitude.value - (1500 + 10 * -Math.expm1(-100 / 180)) / 0.3048) < 1e-6);
+    playback.seek(.05);
+    assert.deepEqual(playback.read().snapshot, snapshot);
+  });
+
+  await check("La interpolación angular usa la vuelta corta y respeta los reinicios", () => {
+    const h = harness();
+    const timeline = h.context.window.SixPackIndicationTimeline.create("csv");
+    timeline.append("heading", 0, 1000, 359);
+    timeline.append("heading", 100, 1100, 1);
+    timeline.append("roll", 0, 1000, 179);
+    timeline.append("roll", 100, 1100, -179);
+    timeline.append("rel", 0, 1000, 90);
+    timeline.append("rel", 75, 0, null);
+    timeline.append("rel", 75, 1075, 0);
+    const snapshot = { fields: { heading: { valid: true, value: 359 }, roll: { valid: true, value: 179 },
+      altitude: { valid: true, value: 90 } } };
+    const { fields } = timeline.project(snapshot, "rel", 50);
+    assert.equal(fields.heading.value, 0);
+    assert.equal(fields.roll.value, -180);
+    assert.equal(fields.altitude.value, 90);
+  });
+  await check("CSV v5 reproduce el GPS registrado y permite volver al simulador", async () => {
+    const usb = {};
+    const h = harness({ usb });
+    await h.ids["mode-usb"].click();
+    await h.ids["usb-connect"].click();
+    await h.ids["mode-csv"].click();
+    assert.equal(usb.opened, false);
+    h.ids["csv-file"].files = [{ name: "sixpack_log_v5.csv", text: async () => v5 }];
+    await h.ids["csv-file"].dispatch("change");
+    h.flush();
+    assert.equal(h.ids["usb-gps-fix"].textContent, "Sin publicación GPS vigente");
+    assert.equal(h.ids["csv-quality"].hidden, false);
+    assert.match(h.ids["csv-coverage"].textContent, /^100\s*%/);
+    await h.ids["csv-play"].click();
+    h.advance(5);
+    assert.equal(h.ids["usb-gps-fix"].textContent, "NMEA · Sin posición");
+    assert.equal(h.ids["gps-satellites"].textContent, "4");
+    h.advance(5);
+    assert.equal(h.ids["usb-gps-fix"].textContent, "NMEA · Posición válida");
+    assert.equal(h.ids["gps-course"].textContent, "123.5°");
+    assert.equal(h.ids["gps-diagnostics"].hidden, true);
+    assert.equal(h.drawn.airspeed.valid, false);
+    assert.ok(Math.abs(h.drawn.groundSpeed.value - 5.2 * 3600 / 1852) < 1e-9);
+    assert.ok(h.drawn.altitude.value > 1516.526 / 0.3048 && h.drawn.altitude.value < 1516.725 / 0.3048);
+    await h.ids["csv-restart"].click();
+    h.flush();
+    assert.equal(h.ids["gps-latitude"].textContent, "—");
+    await h.ids["mode-sil"].click();
+    h.flush();
+    assert.equal(h.ids["speed-code"].textContent, "ASI");
+  });
+
+  await check("CSV v5 calcula el VSI con filas cada 5 ms y respeta huecos y filas incompletas", () => {
+    const h = harness();
+    const [header, , , valid] = v5.trimEnd().split(/\r?\n/);
+    const columns = header.split(",");
+    const rows = [header];
+    const fixture = valid.split(",");
+    for (const i of [...Array.from({ length: 121 }, (_, index) => index), 750]) {
+      const row = [...fixture];
+      for (const [name, value] of Object.entries({
+        time_us: 13_000_000 + 5000 * i, sequence: i + 1,
+        bmp_sequence: i + 1, bmp_age_us: 0, estimated_altitude_m: 1500 + i * 0.01,
+        imu_sequence: i + 1, imu_age_us: 0,
+        gps_sequence: 1 + Math.floor(i / 40), gps_age_ms: (i % 40) * 5
+      })) row[columns.indexOf(name)] = value;
+      rows.push(row.join(","));
+    }
+    const replay = h.context.window.SixPackCsvReplay.create([...rows, "5,170"].join("\n"), () => 0);
+    assert.equal(replay.rowCount, 122);
+    assert.equal(replay.incompleteTail, true);
+    replay.seek(0.6);
+    const validSnapshot = replay.read("rel").snapshot;
+    assert.ok(Math.abs(validSnapshot.verticalSpeedFpm - 2 * 60 / 0.3048) < 1e-5);
+    assert.notEqual(validSnapshot.fields.heading.value, validSnapshot.gps.fix.courseDeg);
+    replay.seek(3.2);
+    const { snapshot: gap, gap: missingRows } = replay.read();
+    assert.equal(gap.fields.altitude.valid, false);
+    assert.equal(gap.fields.pitch.valid, false);
+    assert.equal(gap.fields.groundSpeed.valid, false);
+    assert.equal(missingRows.slots, 629);
+    assert.equal(replay.quality.slots, 751);
+    replay.seek(0);
+    assert.equal(replay.read().snapshot.verticalSpeedFpm, null);
+    assert.throws(() => h.context.window.SixPackCsvReplay.create("format_version,time_us\n4,10", () => 0), /CSV v5/);
+  });
+
+  await check("CSV corta toda fila sin terminador y conserva los filtros al saltar", async () => {
+    const h = harness();
+    const builder = h.context.window.SixPackCsvReplay;
+    const [header, , , valid] = v5.trimEnd().split(/\r?\n/);
+    const columns = header.split(",");
+    const lines = [header];
+    for (let i = 0; i <= 2200; i += 1) {
+      const row = valid.split(",");
+      for (const [name, value] of Object.entries({
+        time_us: 15_000_000 + 5000 * i, sequence: i + 5,
+        bmp_sequence: i + 1, bmp_age_us: 1, estimated_altitude_m: 1515 + i * 0.01,
+        imu_sequence: i + 1, imu_age_us: 0, imu_gz_mdeg_s: -2000,
+        gps_sequence: 1 + Math.floor(i / 20), gps_age_ms: (i % 20) * 5,
+        gps_speed_mm_s: 5000 + i, sd_rows_dropped: 3, schedule_rows_missed: 4,
+        bmp_events_overrun: 5, bmi_errors: 6
+      })) row[columns.indexOf(name)] = value;
+      lines.push(row.join(","));
+    }
+    const torn = lines.slice(0, -1).concat(lines.at(-1).slice(0, -1)).join("\r\n");
+    let yields = 0;
+    let now = 0;
+    const replay = await builder.createAsync(torn, () => now, async () => { yields += 1; });
+    assert.ok(yields > 0);
+    assert.equal(replay.incompleteTail, true);
+    assert.equal(replay.rowCount, 2200);
+    assert.deepEqual({ ...replay.quality }, { slots: 2200, dropped: 3, missed: 4, bmpOverruns: 5, bmiErrors: 6 });
+
+    replay.play();
+    now = 7500;
+    const expected = replay.read().snapshot;
+    replay.seek(10.9);
+    replay.read();
+    replay.seek(7.5);
+    assert.deepEqual(replay.read().snapshot, expected);
+    replay.seek(0);
+    replay.read();
+    replay.seek(7.5);
+    assert.deepEqual(replay.read().snapshot, expected);
   });
   return { passed: passed.length, tests: passed };
 }

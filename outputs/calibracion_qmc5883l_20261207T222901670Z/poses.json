@@ -1,0 +1,40 @@
+{
+  "north": {
+    "watch_deg": 1,
+    "start_ms": 235016,
+    "end_ms": 240016,
+    "mag_samples": 48,
+    "imu_samples": 96,
+    "raw_field_lsb": [
+      332.0,
+      -526.0,
+      1271.0
+    ],
+    "raw_accel_mms2": [
+      -680.5,
+      286.0,
+      9625.0
+    ],
+    "gyro_p95_dps": 0.743,
+    "tilt_deg": 4.386
+  },
+  "east": {
+    "watch_deg": 90,
+    "start_ms": 319875,
+    "end_ms": 324875,
+    "mag_samples": 48,
+    "imu_samples": 96,
+    "raw_field_lsb": [
+      -805.0,
+      370.0,
+      1445.0
+    ],
+    "raw_accel_mms2": [
+      -511.0,
+      237.5,
+      9636.0
+    ],
+    "gyro_p95_dps": 0.718,
+    "tilt_deg": 3.347
+  }
+}

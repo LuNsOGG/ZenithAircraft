@@ -19,6 +19,8 @@ const gps = changes => ({ gps: 1, seq: 8, ms: 1000, age_ms: 20, proto: 2, valid:
   lat_e7: 195000000, lon_e7: -992500000, alt_msl_mm: -12345, speed_mm_s: 5144, cog_e5: 8810000,
   sv: 9, hdop_centi: 82, utc_ms: 55800250, baud: 230400, rx: 1200, uart_err: 0, rx_lost: 0, bad: 1,
   drops: 0, ...changes });
+const mag = changes => ({ mag: 1, seq: 3, ms: 1000, age_ms: 8, ok: 1, model: 1, err: 0,
+  errors: 0, drops: 0, b_lsb: [1200, 0, 700], ...changes });
 const invalidImu = changes => imu({ ok: 0, age_ms: 0, sat: 0, a_mm_s2: null, g_mdps: null, ...changes });
 const invalidBarometer = changes => barometer({ rel_ok: 0, asl_ok: 0, p: 0, t: 0, ...changes });
 const line = frame => JSON.stringify(frame);
@@ -36,6 +38,13 @@ function setup() {
 function near(actual, expected, tolerance = 0.001) {
   assert.equal(typeof actual, "number");
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} ≈ ${expected}`);
+}
+
+const angularDifference = (a, b) => ((a - b + 540) % 360) - 180;
+
+function levelMag(heading, changes) {
+  const angle = heading * Math.PI / 180;
+  return mag({ b_lsb: [Math.round(1200 * Math.cos(angle)), Math.round(-1200 * Math.sin(angle)), 700], ...changes });
 }
 
 test("decodes fragmented mixed BMP388, BMI160, GPS and SD traffic", () => {
@@ -115,11 +124,45 @@ test("handles altitude references independently and keeps airspeed unavailable",
   ingest(barometer({ seq: 6, ms: 1050 }), 50);
   near(telemetry.read(50, "rel").fields.altitude.value, -2 / 0.3048);
   ingest(barometer({ seq: 7, ms: 1100, asl: 20000 }), 100);
-  near(telemetry.read(100).fields.altitude.value, 20000 / 0.3048);
+  const expected = (1550 + (20000 - 1550) * -Math.expm1(-50 / 180)) / 0.3048;
+  near(telemetry.read(100).fields.altitude.value, expected);
   ingest(invalidBarometer({ seq: 8, ms: 1150 }), 150);
   snapshot = telemetry.read(150);
-  assert.equal(snapshot.fields.altitude.valid, false);
+  assert.equal(snapshot.fields.altitude.retained, undefined);
+  assert.equal(snapshot.bmp388.asl_ok, 0);
+  near(snapshot.fields.altitude.value, expected);
+  assert.equal(telemetry.read(601).fields.altitude.valid, false);
   assert.equal(snapshot.fields.verticalSpeed.valid, false);
+});
+
+test("a short dropout holds readings without reviving old samples or keeping the relative altitude across ZERO", () => {
+  for (const [source, markAfter, timeout] of [["usb", 225, 500], ["csv", 150, 250]]) {
+    const decoder = createDecoder();
+    const telemetry = createTelemetry(source);
+    const ingest = (frame, time) => telemetry.ingest(decoder.decodeLine(line(frame)), time);
+    ingest(barometer(), 0);
+    ingest(imu({ g_mdps: [0, 0, -10000] }), 0);
+    ingest(imu({ seq: 16, ms: 1050, g_mdps: [0, 0, -10000] }), 50);
+    ingest(invalidImu({ seq: 16, ms: 1050 }), 100);
+    ingest(invalidBarometer({ seq: 6, ms: 1100 }), 100);
+    let snapshot = telemetry.read(100, "rel");
+    assert.equal(snapshot.fields.pitch.retained, undefined);
+    assert.equal(snapshot.fields.altitude.retained, undefined);
+    assert.equal(telemetry.read(markAfter, "rel").fields.altitude.retained, true);
+    assert.equal(telemetry.read(markAfter + 50).fields.pitch.retained, true);
+    assert.equal(snapshot.bmi160.ok, 0);
+    near(snapshot.fields.heading.value, 0.5);
+    ingest(imu({ seq: 17, ms: 1150, g_mdps: [0, 0, -10000] }), 150);
+    ingest(barometer({ seq: 7, ms: 1150, zero: 1, rel_ok: 0, state: 2 }), 150);
+    snapshot = telemetry.read(150, "rel");
+    near(snapshot.fields.heading.value, 1.5);
+    assert.equal(snapshot.fields.heading.retained, undefined);
+    assert.equal(snapshot.fields.altitude.valid, false);
+    assert.equal(telemetry.read(150).fields.altitude.valid, true);
+    ingest(invalidImu({ seq: 17, ms: 1150 }), 180);
+    ingest(invalidImu({ seq: 17, ms: 1150 }), 180 + timeout);
+    assert.equal(telemetry.read(180 + timeout).fields.pitch.valid, false);
+  }
 });
 
 test("derives VSI from board time and ASL even across clock wrap and a relative zero", () => {
@@ -167,6 +210,150 @@ test("uses verified sensor mounting and relative yaw with positive right turn", 
   assert.equal(snapshot.attitude.gyroOnly, false);
 });
 
+test("levels the three magnetic axes with BMI160 tilt before referencing the heading", () => {
+  const { ingest, telemetry } = setup();
+  const roll = 32 * Math.PI / 180, pitch = -24 * Math.PI / 180;
+  const magneticHeading = 71;
+  const yaw = magneticHeading * Math.PI / 180;
+  const gravity = 9806.65;
+  const a_mm_s2 = [-gravity * Math.sin(roll) * Math.cos(pitch), gravity * Math.sin(pitch),
+    gravity * Math.cos(roll) * Math.cos(pitch)].map(Math.round);
+  const forward = 1200 * Math.cos(yaw), right = -1200 * Math.sin(yaw), down = 700;
+  const x = Math.cos(pitch) * forward - Math.sin(pitch) * down;
+  const z = Math.sin(pitch) * forward + Math.cos(pitch) * down;
+  const b_lsb = [x, Math.cos(roll) * right + Math.sin(roll) * z,
+    -Math.sin(roll) * right + Math.cos(roll) * z].map(Math.round);
+
+  for (let time = 0; time <= 200; time += 50) {
+    ingest(imu({ seq: time / 50, ms: time, a_mm_s2 }), time);
+    if (time % 100 === 0) ingest(mag({ seq: time / 100, ms: time, b_lsb }), time + 8);
+  }
+  const snapshot = telemetry.read(208);
+  assert.equal(snapshot.fields.heading.reference, "magnetic");
+  near(snapshot.fields.heading.value, magneticHeading, 0.05);
+  assert.equal(snapshot.magnetometer.headingDeg, null);
+});
+
+test("both SIL readings increase clockwise across north with the ceramic face up", () => {
+  const { ingest, telemetry } = setup();
+  const checkpoints = new Map([[200, 350], [700, 359.5], [800, 1.5], [1200, 9.5]]);
+  for (let time = 0; time <= 1200; time += 50) {
+    const turning = time >= 250;
+    const heading = (350 + (turning ? (time - 225) * 0.02 : 0)) % 360;
+    ingest(imu({ seq: time / 50, ms: time, age_ms: 0, g_mdps: [0, 0, turning ? -20_000 : 0] }), time);
+    if (time % 100 !== 0) continue;
+    ingest(levelMag(heading, { seq: time / 100, ms: time, age_ms: 0,
+      heading_cdeg: Math.round((360 - heading) * 100) % 36000 }), time);
+    if (!checkpoints.has(time)) continue;
+    const snapshot = telemetry.read(time);
+    const expected = checkpoints.get(time);
+    assert.equal(snapshot.fields.heading.reference, "magnetic");
+    near(snapshot.fields.heading.value, expected, 0.05);
+    near(snapshot.magnetometer.planarHeadingDeg, expected, 0.05);
+    near(snapshot.magnetometer.headingDeg, 360 - expected);
+  }
+});
+
+test("applies the installed-model hard-iron, soft-iron and yaw calibration before both heading calculations", () => {
+  const window = { SixPackMagneticCalibration: { model: 1, offsetLsb: [100, -200, 30],
+    inverseSoftIron: [[2, 0, 0], [0, 1, 0], [0, 0, 1]], bodyYawRotationDeg: 90 } };
+  vm.runInNewContext(readFileSync(resolve(__dirname, "../src/usb-telemetry.js"), "utf8"), { window });
+  const decoder = window.SixPackUsbTelemetry.createDecoder();
+  const telemetry = window.SixPackUsbTelemetry.createTelemetry();
+  const b_lsb = [600, -200, 730];
+  for (let time = 0; time <= 200; time += 50) {
+    telemetry.ingest(decoder.decodeLine(line(imu({ seq: time, ms: time }))), time);
+    if (time % 100 === 0) telemetry.ingest(decoder.decodeLine(line(mag({ seq: time, ms: time, b_lsb }))), time);
+  }
+  const snapshot = telemetry.read(200);
+  near(snapshot.magnetometer.planarHeadingDeg, 270);
+  near(snapshot.fields.heading.value, 270);
+  assert.equal(snapshot.fields.heading.calibrated, true);
+  const otherModel = decoder.decodeLine(line(mag({ model: 2, b_lsb })));
+  near(otherModel.planarHeadingDeg, Math.atan2(200, 600) * 180 / Math.PI);
+});
+
+test("aligns delayed magnetic readings with the IMU sample time during a turn", () => {
+  const { ingest, telemetry } = setup();
+  const trueHeading = time => 70 + (time === 0 ? 0 : (time - 25) * 0.09);
+  for (let time = 0; time <= 1000; time += 50) {
+    ingest(imu({ seq: time / 50, ms: time, age_ms: 0, g_mdps: [0, 0, time === 0 ? 0 : -90_000] }), time);
+    if (time >= 100 && time % 100 === 0) {
+      const magneticTime = time - 100;
+      ingest(levelMag(trueHeading(magneticTime), { seq: time / 100, ms: magneticTime, age_ms: 100 }), time);
+    }
+  }
+  const { heading } = telemetry.read(1000).fields;
+  assert.equal(heading.reference, "magnetic");
+  near(heading.value, trueHeading(1000), 0.05);
+});
+
+test("attenuates ±4° magnetic noise across north and rejects isolated changes in direction or field strength", () => {
+  const { ingest, telemetry } = setup();
+  let peak = 0;
+  for (let time = 0; time <= 5200; time += 50) {
+    ingest(imu({ seq: time / 50, ms: time }), time);
+    if (time % 100 !== 0) continue;
+    const noise = time <= 200 ? 0 : (time % 200 === 0 ? 4 : -4);
+    ingest(levelMag(359 + noise, { seq: time / 100, ms: time }), time + 8);
+    const { heading } = telemetry.read(time + 8).fields;
+    assert.equal(heading.reference, time < 200 ? "relative" : "magnetic");
+    if (time >= 200) peak = Math.max(peak, Math.abs(angularDifference(heading.value, 359)));
+  }
+  assert.ok(peak < 0.25, `peak magnetic noise residual: ${peak}°`);
+  const stableHeading = telemetry.read(5208).fields.heading.value;
+  ingest(imu({ seq: 105, ms: 5250 }), 5250);
+  ingest(levelMag(70, { seq: 53, ms: 5250 }), 5258);
+  near(telemetry.read(5258).fields.heading.value, stableHeading);
+  ingest(imu({ seq: 106, ms: 5300 }), 5300);
+  ingest(levelMag(8, { seq: 54, ms: 5300, b_lsb: [3600, -600, 2100] }), 5308);
+  near(telemetry.read(5308).fields.heading.value, stableHeading);
+});
+
+test("keeps a referenced heading through a magnetic cut and limits correction during reacquisition", () => {
+  const { ingest, telemetry } = setup();
+  for (let time = 0; time <= 1250; time += 50) {
+    const yawRate = time >= 250 && time <= 1200 ? -90_000 : 0;
+    ingest(imu({ seq: time / 50, ms: time, g_mdps: [0, 0, yawRate] }), time);
+    if (time <= 200 && time % 100 === 0) ingest(levelMag(350, { seq: time / 100, ms: time }), time + 8);
+    if (time === 500) ingest(mag({ ok: 0, seq: 2, ms: 200, age_ms: -1, err: 1, b_lsb: null }), time + 8);
+  }
+  let heading = telemetry.read(1250).fields.heading;
+  assert.equal(heading.reference, "gyro");
+  near(heading.value, 80, 0.05);
+
+  for (let time = 1300; time <= 10300; time += 50) {
+    ingest(imu({ seq: time / 50, ms: time }), time);
+    if (time % 100 !== 0) continue;
+    const previous = heading.value;
+    ingest(levelMag(125, { seq: time / 100, ms: time }), time + 8);
+    heading = telemetry.read(time + 8).fields.heading;
+    assert.ok(Math.abs(angularDifference(heading.value, previous)) <= 1.8001);
+    assert.equal(heading.reference, time < 1500 ? "gyro" : "magnetic");
+  }
+  near(heading.value, 125, 3);
+  ingest(imu({ seq: 220, ms: 11000 }), 11000);
+  heading = telemetry.read(11000).fields.heading;
+  assert.equal(heading.reference, "relative");
+  near(heading.value, 0);
+});
+
+test("uses board timestamps across wrap and never renews magnetic reference with a repeated sample", () => {
+  const { ingest, telemetry } = setup();
+  const start = 0xffffff80;
+  for (let time = 0; time <= 650; time += 50) {
+    ingest(imu({ seq: time / 50, ms: (start + time) >>> 0 }), time);
+    if (time <= 200 && time % 100 === 0) {
+      ingest(levelMag(24, { seq: time / 100, ms: (start + time) >>> 0 }), time + 8);
+    } else if (time >= 250) {
+      ingest(levelMag(24, { seq: 2, ms: (start + 200) >>> 0 }), time + 8);
+    }
+  }
+  const { heading } = telemetry.read(658).fields;
+  near(heading.value, 24, 0.05);
+  assert.equal(heading.reference, "gyro");
+});
+
 test("does not integrate duplicate IMU samples or extend their freshness", () => {
   const { ingest, telemetry } = setup();
   ingest(imu({ age_ms: 40, g_mdps: [0, 0, -12000] }), 100);
@@ -198,5 +385,7 @@ test("rejects saturated gyro, ages out gyro-only attitude and reacquires after a
   ingest(imu({ seq: 25, ms: 2501 }), 2501);
   near(telemetry.read(2501).fields.heading.value, 0);
   ingest(invalidImu({ seq: 25, ms: 2501 }), 2601);
-  assert.equal(telemetry.read(2601).fields.pitch.valid, false);
+  assert.equal(telemetry.read(2601).fields.pitch.retained, undefined);
+  assert.equal(telemetry.read(2730).fields.pitch.retained, true);
+  assert.equal(telemetry.read(3002).fields.pitch.valid, false);
 });

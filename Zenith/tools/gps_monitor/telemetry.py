@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 import json
 
+MAG_FRESH_MS = 250
+
 
 @dataclass(frozen=True)
 class Frame:
@@ -26,19 +28,49 @@ class Frame:
     usb_drops: int
 
 
-def parse_line(line: bytes) -> Frame | None:
+@dataclass(frozen=True)
+class MagFrame:
+    sequence: int
+    time_ms: int
+    age_ms: int | None
+    model: str | None
+    error: int
+    errors: int
+    usb_drops: int
+    axes_lsb: tuple[int, int, int] | None
+    heading_deg: float | None = None
+
+
+def parse_line(line: bytes) -> Frame | MagFrame | None:
     data = json.loads(line.decode("ascii"))
     if not isinstance(data, dict):
         raise ValueError("Se esperaba una trama JSON")
-    if "gps" not in data:
-        return None
-
     def integer(key, minimum=0, maximum=0xFFFFFFFF):
         value = data[key]
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError(f"Valor inválido en {key}")
         return value
 
+    if "mag" in data:
+        integer("mag", 1, 1)
+        model = (None, "QMC5883L", "QMC5883P")[integer("model", 0, 2)]
+        valid = integer("ok", 0, 1)
+        age = integer("age_ms", -1, MAG_FRESH_MS - 1)
+        error = integer("err", 0, 4)
+        axes = data["b_lsb"]
+        heading = None if data.get("heading_cdeg") is None else integer("heading_cdeg", 0, 35999) / 100
+        if valid:
+            if (model is None or age < 0 or error or not isinstance(axes, list) or len(axes) != 3
+                    or not all(type(axis) is int and -32768 <= axis <= 32767 for axis in axes)
+                    or (heading is not None and axes[:2] == [0, 0])):
+                raise ValueError("Muestra magnética inválida")
+        elif age != -1 or axes is not None or heading is not None:
+            raise ValueError("Validez magnética incoherente")
+        return MagFrame(integer("seq"), integer("ms"), age if valid else None, model, error,
+                        integer("errors"), integer("drops"), tuple(axes) if valid else None, heading)
+
+    if "gps" not in data:
+        return None
     integer("gps", 1, 1)
     protocol = (None, "NMEA", "UBX")[integer("proto", 0, 2)]
     age = integer("age_ms", -1, 2499)
@@ -82,7 +114,7 @@ class Decoder:
         self.discarding = False
         self.errors = 0
 
-    def feed(self, chunk: bytes) -> list[Frame]:
+    def feed(self, chunk: bytes) -> list[Frame | MagFrame]:
         frames = []
         for byte in chunk:
             if byte == 10:

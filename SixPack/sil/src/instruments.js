@@ -222,36 +222,54 @@ window.SixPackInstruments = (() => {
       const angle = (-90 + side * 42) * Math.PI / 180;
       tick(ctx, angle, 102, 117, C.ink, 3);
     }
-    ctx.save();
-    ctx.translate(150, 135);
-    ctx.rotate(Math.max(-6, Math.min(6, rate)) / 6 * 28 * Math.PI / 180);
-    ctx.scale(.86, .80);
-    ctx.fillStyle = C.ink;
-    ctx.beginPath();
-    ctx.moveTo(0, -34); ctx.lineTo(9, -2); ctx.lineTo(64, 7);
-    ctx.lineTo(64, 16); ctx.lineTo(8, 13); ctx.lineTo(4, 43);
-    ctx.lineTo(27, 49); ctx.lineTo(27, 56); ctx.lineTo(0, 52);
-    ctx.lineTo(-27, 56); ctx.lineTo(-27, 49); ctx.lineTo(-4, 43);
-    ctx.lineTo(-8, 13); ctx.lineTo(-64, 16); ctx.lineTo(-64, 7);
-    ctx.lineTo(-9, -2); ctx.closePath(); ctx.fill();
-    ctx.restore();
-    // Bola de deslizamiento: entrada manual independiente de la velocidad de viraje.
-    line(ctx, 100, 198, 200, 198, "#929b9d", 4);
-    line(ctx, 133, 190, 133, 206, C.ink, 2);
-    line(ctx, 167, 190, 167, 206, C.ink, 2);
-    circle(ctx, 150 + slip * 43, 198, 9, C.amber, "#f1e7d3", 1);
-    readout(ctx, `${rate >= 0 ? "+" : ""}${rate.toFixed(1)}`, "°/s", 237);
+    if (rate !== null) {
+      ctx.save();
+      ctx.translate(150, 135);
+      ctx.rotate(Math.max(-6, Math.min(6, rate)) / 6 * 28 * Math.PI / 180);
+      ctx.scale(.86, .80);
+      ctx.fillStyle = C.ink;
+      ctx.beginPath();
+      ctx.moveTo(0, -34); ctx.lineTo(9, -2); ctx.lineTo(64, 7);
+      ctx.lineTo(64, 16); ctx.lineTo(8, 13); ctx.lineTo(4, 43);
+      ctx.lineTo(27, 49); ctx.lineTo(27, 56); ctx.lineTo(0, 52);
+      ctx.lineTo(-27, 56); ctx.lineTo(-27, 49); ctx.lineTo(-4, 43);
+      ctx.lineTo(-8, 13); ctx.lineTo(-64, 16); ctx.lineTo(-64, 7);
+      ctx.lineTo(-9, -2); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    } else {
+      text(ctx, "VIRAJE SIN DATO", 150, 144, 11, C.warning, 700);
+    }
+    if (slip !== null) {
+      line(ctx, 100, 198, 200, 198, "#929b9d", 4);
+      line(ctx, 133, 190, 133, 206, C.ink, 2);
+      line(ctx, 167, 190, 167, 206, C.ink, 2);
+      circle(ctx, 150 + slip * 43, 198, 9, C.amber, "#f1e7d3", 1);
+    } else {
+      text(ctx, "BOLA SIN DATO", 150, 198, 10, C.warning, 700);
+    }
+    const rateText = rate === null ? "—" : `${rate >= 0 ? "+" : ""}${rate.toFixed(1)}`;
+    readout(ctx, rateText, "°/s", 237);
   }
 
-  function drawHI(ctx, heading, relative) {
-    face(ctx, relative ? "GUIÑADA RELATIVA" : "HEADING");
+  const headingLabels = {
+    simulated: { title: "HEADING", code: "HDG", description: "rumbo" },
+    relative: { title: "GUIÑADA RELATIVA", code: "REL", description: "guiñada relativa" },
+    magnetic: { title: "RUMBO MAGNÉTICO", code: "MAG", description: "rumbo magnético preliminar" },
+    gyro: { title: "RUMBO POR GIRO", code: "GIRO", description: "rumbo por giro" }
+  };
+
+  const headingMode = (heading, telemetry) => telemetry ? (heading.reference ?? "relative") : "simulated";
+
+  function drawHI(ctx, heading, reference) {
+    const label = headingLabels[reference];
+    face(ctx, label.title);
     for (let bearing = 0; bearing < 360; bearing += 5) {
       const angle = (bearing - heading - 90) * Math.PI / 180;
       const major = bearing % 30 === 0;
       tick(ctx, angle, major ? 101 : 110, 116, major ? C.ink : C.muted, major ? 2 : 1);
       if (major) {
         const card = { 0: "N", 90: "E", 180: "S", 270: "W" };
-        at(ctx, angle, 84, (!relative && card[bearing]) || bearing / 10, 14,
+        at(ctx, angle, 84, (reference !== "relative" && card[bearing]) || bearing / 10, 14,
           bearing === 0 ? C.amber : C.ink);
       }
     }
@@ -261,7 +279,7 @@ window.SixPackInstruments = (() => {
     line(ctx, 150, 118, 150, 174, C.readout, 2);
     line(ctx, 123, 150, 177, 150, C.readout, 2);
     circle(ctx, 150, 150, 7, C.face, C.readout, 2);
-    readout(ctx, `${String(Math.round(heading) % 360).padStart(3, "0")}°`, relative ? "REL" : "HDG");
+    readout(ctx, `${String(Math.round(heading) % 360).padStart(3, "0")}°`, label.code);
   }
 
   function vsiAngle(speed) {
@@ -311,8 +329,24 @@ window.SixPackInstruments = (() => {
     asi: { keys: ["airspeed"], draw: (ctx, f) => drawSpeed(ctx, f.airspeed.value), describe: f => `${f.airspeed.value} nudos` },
     ai: { keys: ["pitch", "roll"], draw: (ctx, f) => drawAI(ctx, f.pitch.value, f.roll.value), describe: f => `cabeceo ${f.pitch.value} grados, alabeo ${f.roll.value} grados` },
     alt: { keys: ["altitude"], draw: (ctx, f) => drawALT(ctx, f.altitude.value), describe: f => `${f.altitude.value} pies` },
-    tc: { keys: ["turnRate", "slip"], draw: (ctx, f) => drawTC(ctx, f.turnRate.value, f.slip.value), describe: f => `viraje ${f.turnRate.value} grados por segundo, deslizamiento ${f.slip.value}` },
-    hi: { keys: ["heading"], draw: (ctx, f, relative) => drawHI(ctx, f.heading.value, relative), describe: (f, relative) => `${relative ? "guiñada relativa" : "rumbo"} ${f.heading.value.toFixed(1)} grados` },
+    tc: {
+      keys: ["turnRate", "slip"], independentSensorReadings: true,
+      draw: (ctx, f) => drawTC(ctx, f.turnRate.valid ? f.turnRate.value : null, f.slip.valid ? f.slip.value : null),
+      describe: ({ turnRate, slip }) => [
+        turnRate.valid ? `viraje ${turnRate.value.toFixed(1)} grados por segundo` : "viraje sin dato",
+        slip.valid ? `deslizamiento ${slip.value.toFixed(1)}` : "bola sin dato"
+      ].join(", ")
+    },
+    hi: {
+      keys: ["heading"],
+      draw: (ctx, f, telemetry) => drawHI(ctx, f.heading.value, headingMode(f.heading, telemetry)),
+      describe: ({ heading }, telemetry) => {
+        const reference = headingMode(heading, telemetry);
+        const description = reference === "magnetic" && heading.calibrated
+          ? "rumbo magnético con calibración de banco" : headingLabels[reference].description;
+        return `${description} ${heading.value.toFixed(1)} grados`;
+      }
+    },
     vsi: { keys: ["verticalSpeed"], draw: (ctx, f) => drawVSI(ctx, f.verticalSpeed.value), describe: f => `${f.verticalSpeed.value} pies por minuto` }
   };
   const groundSpeedIndicator = {
@@ -322,14 +356,25 @@ window.SixPackInstruments = (() => {
   };
 
   function renderAll(canvases, fields, source) {
-    const relative = source === "usb";
+    const relative = source === "usb" || source === "csv";
     for (const name of Object.keys(definitions)) {
       const definition = name === "asi" && relative ? groundSpeedIndicator : definitions[name];
       const canvas = canvases[name];
       const ctx = prepare(canvas);
-      if (definition.keys.every(key => fields[key].valid)) {
+      const validKeys = definition.keys.filter(key => fields[key].valid);
+      const minimumKeys = relative && definition.independentSensorReadings ? 1 : definition.keys.length;
+      if (validKeys.length >= minimumKeys) {
         definition.draw(ctx, fields, relative);
-        canvas.setAttribute("aria-label", `${canvas.parentElement.getAttribute("aria-label")}: ${definition.describe(fields, relative)}`);
+        const retained = validKeys.some(key => fields[key].retained);
+        if (retained) {
+          ctx.fillStyle = "#231d17";
+          ctx.beginPath();
+          ctx.roundRect(106, 50, 88, 16, 3);
+          ctx.fill();
+          text(ctx, "RETENIDO", 150, 58, 9, C.amber, 750);
+        }
+        const state = retained ? " · lectura retenida" : "";
+        canvas.setAttribute("aria-label", `${canvas.parentElement.getAttribute("aria-label")}: ${definition.describe(fields, relative)}${state}`);
       } else {
         const signalLost = definition.keys.some(key => fields[key].reason === "signal");
         face(ctx, "INDICACIÓN NO DISPONIBLE");

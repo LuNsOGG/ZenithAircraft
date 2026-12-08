@@ -114,6 +114,7 @@ acquisition_ok = run_checks("checks", ["tests/check_bmp388.c", "Core/Src/bmp388.
                                        "Core/Src/application.c", "Core/Src/barometric_altitude.c"], 183)
 imu_ok = run_checks("bmi160_checks", ["tests/check_bmi160.c", "Core/Src/bmi160.c"], 30)
 gps_ok = run_checks("bz251_checks", ["tests/check_bz251.c", "Core/Src/bz251.c"], 50)
+mag_ok = run_checks("qmc5883_checks", ["tests/check_qmc5883.c", "Core/Src/qmc5883.c"], 20)
 cdc_ok = run_checks("gps_cdc_checks", [
     "-DSTM32F407xx", "-Wno-unused-parameter", "-Iusb",
     "-isystem", "ThirdParty/tinyusb/src", "-isystem", "ThirdParty/cmsis_device_f4/Include",
@@ -124,5 +125,5 @@ cdc_ok = run_checks("gps_cdc_checks", [
 logger_ok = run_checks("sd_logger_checks", ["tests/check_sd_logger.c", "Core/Src/sd_logger.c",
                                            "ThirdParty/fatfs/ff.c", "Core/Src/sysmem.c",
                                            "Core/Src/syscall.c"], 30, ram_kib=256)
-if not acquisition_ok or not imu_ok or not gps_ok or not cdc_ok or not logger_ok:
+if not acquisition_ok or not imu_ok or not gps_ok or not mag_ok or not cdc_ok or not logger_ok:
     raise SystemExit(1)

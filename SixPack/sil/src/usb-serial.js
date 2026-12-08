@@ -12,7 +12,7 @@ window.SixPackUsbSerial = (() => {
     const action = enabled ? "ON" : "OFF";
     const writer = port.writable.getWriter();
     try {
-      await writer.write(new TextEncoder().encode(`IMU ${action}\nGPS ${action}\n`));
+      await writer.write(new TextEncoder().encode(`IMU ${action}\nGPS ${action}\nMAG ${action}\n`));
     } finally {
       writer.releaseLock();
     }

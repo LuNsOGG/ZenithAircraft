@@ -11,7 +11,10 @@
   <script defer src="src/playback.js"></script>
   <script defer src="src/instruments.js"></script>
   <script defer src="src/verification.js"></script>
+  <script defer src="src/indication-timeline.js"></script>
+  <script defer src="src/magnetic-calibration.js"></script>
   <script defer src="src/usb-telemetry.js"></script>
+  <script defer src="src/csv-replay.js"></script>
   <script defer src="src/usb-serial.js"></script>
   <script defer src="src/usb-charts.js"></script>
   <script defer src="src/app.js"></script>
@@ -68,7 +71,7 @@
           <article class="instrument-card" aria-label="Indicador de rumbo">
             <div class="card-heading"><span class="instrument-code">HI</span><span>INDICADOR DE RUMBO</span></div>
             <canvas id="gauge-hi" class="gauge" width="300" height="300" role="img" aria-label="Indicador de rumbo"></canvas>
-            <p class="usb-gauge-note" id="usb-hi-note" hidden>Guiñada relativa · Con deriva</p>
+            <p class="usb-gauge-note" id="usb-hi-note" hidden>Esperando rumbo del BMI160</p>
           </article>
           <article class="instrument-card" aria-label="Indicador de velocidad vertical">
             <div class="card-heading"><span class="instrument-code">VSI</span><span>VELOCIDAD VERTICAL</span></div>
@@ -89,6 +92,7 @@
               <div><dt>Hora UTC</dt><dd id="gps-utc">—</dd></div>
               <div><dt>Satélites usados</dt><dd id="gps-satellites">—</dd></div>
               <div><dt>HDOP</dt><dd id="gps-hdop">—</dd></div>
+              <div id="usb-mag-reading" hidden><dt>Rumbo magnético · plano XY</dt><dd id="usb-mag-heading">—</dd></div>
             </dl>
             <div class="gps-course">
               <h3>Curso sobre el suelo</h3>
@@ -124,6 +128,7 @@
           <div class="scenario-buttons" role="group" aria-label="Fuente de datos">
             <button id="mode-sil" type="button" aria-pressed="true">Simulador</button>
             <button id="mode-usb" type="button" aria-pressed="false">USB en vivo</button>
+            <button id="mode-csv" type="button" aria-pressed="false">Registro SD</button>
           </div>
         </div>
         <section class="usb-controls" id="usb-controls" aria-labelledby="usb-title" hidden>
@@ -133,12 +138,37 @@
             <button id="usb-connect" type="button">Conectar</button>
             <button id="usb-disconnect" type="button" disabled>Desconectar</button>
           </div>
+          <p>Enciende la placa y selecciona su puerto CDC. Mantén el avión quieto para iniciar la estimación de actitud.</p>
+        </section>
+        <section class="usb-controls" id="csv-controls" aria-labelledby="csv-title" hidden>
+          <h3 id="csv-title">Reproducir registro SD</h3>
+          <label for="csv-file">Archivo CSV v5 de ZenithAircraft</label>
+          <input id="csv-file" type="file" accept=".csv,text/csv">
+          <p id="csv-status" role="status">Selecciona un registro.</p>
+          <div class="scenario-buttons">
+            <button id="csv-play" type="button" disabled>Reproducir</button>
+            <button id="csv-restart" type="button" disabled>Volver al inicio</button>
+          </div>
+          <label for="csv-progress">Tiempo de la grabación</label>
+          <input id="csv-progress" type="range" min="0" max="0" step="any" value="0" disabled>
+          <output id="csv-time" for="csv-progress" aria-live="off">—</output>
+          <div id="csv-quality" class="csv-quality" hidden>
+            <p id="csv-coverage"></p>
+            <dl>
+              <div><dt>Filas descartadas por el registrador</dt><dd id="csv-dropped">—</dd></div>
+              <div><dt>Intervalos de registro omitidos</dt><dd id="csv-missed">—</dd></div>
+              <div><dt>Avisos de adquisición BMP388</dt><dd id="csv-bmp-overruns">—</dd></div>
+              <div><dt>Errores BMI160</dt><dd id="csv-bmi-errors">—</dd></div>
+            </dl>
+            <p id="csv-gap" hidden></p>
+          </div>
+        </section>
+        <section class="usb-controls" id="sensor-controls" aria-label="Sensores" hidden>
           <label for="usb-altitude-mode">Referencia del altímetro</label>
           <select id="usb-altitude-mode">
             <option value="asl">Barométrica estándar</option>
             <option value="rel">Relativa al cero de la placa</option>
           </select>
-          <p>Enciende la placa y selecciona su puerto CDC. Mantén el avión quieto para iniciar la estimación de actitud.</p>
           <dl class="usb-sensors">
             <div><dt>BMP388</dt><dd id="usb-bmp-status">—</dd></div>
             <div><dt>BMI160</dt><dd id="usb-imu-status">—</dd></div>

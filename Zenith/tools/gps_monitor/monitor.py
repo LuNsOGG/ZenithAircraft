@@ -6,7 +6,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from telemetry import Decoder, Frame
+from telemetry import Decoder, Frame, MAG_FRESH_MS, MagFrame
 
 try:
     import serial
@@ -26,6 +26,7 @@ ACCENT = "#79E0D2"
 WARNING = "#F2C781"
 COURSE_MIN_SPEED_M_S = 1.0
 USB_TIMEOUT_S = 2.5
+MAG_TIMEOUT_S = 0.5
 ZENITH_USB_ID = (0xCAFE, 0x4001)
 
 
@@ -69,6 +70,7 @@ class Monitor:
         self.connected_at = 0.0
         self.received_at = 0.0
         self.latest = None
+        self.mag_expires_at = 0.0
         self.decoder = Decoder()
         self.port = tk.StringVar(value=args.port or "")
         self.link = tk.StringVar()
@@ -76,10 +78,13 @@ class Monitor:
         self.course_value = tk.StringVar()
         self.course_detail = tk.StringVar()
         self.diagnostics = tk.StringVar()
+        self.mag_reading = tk.StringVar()
+        self.mag_heading = tk.StringVar()
         self.values = {}
 
         self.build_ui()
         self.render(None)
+        self.render_mag(None)
         if self.demo:
             self.link.set("Datos simulados")
         else:
@@ -162,8 +167,15 @@ class Monitor:
         ttk.Label(course, textvariable=self.course_value, style="Course.TLabel").pack()
         ttk.Label(course, textvariable=self.course_detail, style="Field.TLabel").pack()
 
-        ttk.Label(page, text="Magnetómetro QMC5883 · SCL y SDA sin conectar",
-                  style="Note.TLabel").grid(row=2, column=0, sticky="w", pady=(9, 3))
+        magnetometer = ttk.Frame(page, style="Panel.TFrame", padding=(13, 8))
+        magnetometer.grid(row=2, column=0, sticky="ew", pady=(9, 5))
+        magnetometer.columnconfigure(0, weight=1)
+        ttk.Label(magnetometer, text="Rumbo magnético · preliminar (XY)", style="PanelTitle.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(magnetometer, textvariable=self.mag_heading, style="Course.TLabel", width=7, anchor="e").grid(
+            row=0, column=1, rowspan=2, padx=(12, 0), sticky="e")
+        ttk.Label(magnetometer, textvariable=self.mag_reading, style="Panel.TLabel", wraplength=575).grid(
+            row=1, column=0, sticky="w")
         ttk.Label(page, textvariable=self.diagnostics, style="Note.TLabel", wraplength=730).grid(
             row=3, column=0, sticky="w")
 
@@ -209,12 +221,14 @@ class Monitor:
             return
         try:
             self.connection = serial.Serial(port, 115200, timeout=0, write_timeout=0.2)
-            self.connection.write(b"GPS ON\n")
+            self.connection.write(b"GPS ON\nMAG ON\n")
         except OSError as exc:
             self.disconnect(f"No se pudo abrir {port} · {exc}")
             return
         self.decoder = Decoder()
         self.connected_at = time.monotonic()
+        self.mag_expires_at = 0.0
+        self.render_mag(None)
         self.link.set(f"USB conectado · {port}")
         self.link_button.configure(text="Desconectar")
         self.port_picker.configure(state="disabled")
@@ -222,17 +236,19 @@ class Monitor:
     def disconnect(self, status="USB desconectado"):
         if self.connection is not None:
             try:
-                self.connection.write(b"GPS OFF\n")
+                self.connection.write(b"GPS OFF\nMAG OFF\n")
             except OSError:
                 pass
             self.connection.close()
             self.connection = None
         self.latest = None
         self.received_at = 0.0
+        self.mag_expires_at = 0.0
         self.link.set(status)
         self.link_button.configure(text="Conectar")
         self.port_picker.configure(state="readonly")
         self.render(None)
+        self.render_mag(None)
 
     def toggle_connection(self):
         if self.connection is None:
@@ -291,6 +307,28 @@ class Monitor:
             f" · Tramas erróneas {frame.bad_packets} · Descartes USB {frame.usb_drops}"
         )
 
+    def render_mag(self, frame):
+        heading = frame.heading_deg if frame is not None else None
+        value = "—"
+        if heading is not None:
+            tenths = (round(heading * 100) + 5) // 10
+            value = f"{tenths % 3600 / 10:.1f}°"
+        if value != self.mag_heading.get():
+            self.mag_heading.set(value)
+        if frame is None:
+            text = "Esperando tramas MAG" if self.connection else "Sin telemetría magnética"
+        elif frame.axes_lsb is not None:
+            x, y, z = frame.axes_lsb
+            text = f"{frame.model} · X {x:+d}  Y {y:+d}  Z {z:+d} LSB · Edad {frame.age_ms} ms"
+            if heading is None:
+                text += " · Rumbo sin dato"
+        else:
+            reason = ("Esperando muestra", "Sin respuesta o ID conocido", "Fallo en el bus I²C",
+                      "Campo fuera de rango", "Sin conversiones recientes")[frame.error]
+            text = f"{frame.model or 'QMC5883'} · {reason} · Errores {frame.errors}"
+        if text != self.mag_reading.get():
+            self.mag_reading.set(text)
+
     def update(self):
         now = time.monotonic()
         if self.demo:
@@ -302,15 +340,26 @@ class Monitor:
             except OSError as exc:
                 self.disconnect(f"Se perdió el puerto USB · {exc}")
             else:
-                frames = self.decoder.feed(chunk)
-                if frames:
-                    self.latest = frames[-1]
+                last_gps = last_mag = None
+                for frame in self.decoder.feed(chunk):
+                    if isinstance(frame, MagFrame):
+                        last_mag = frame
+                    else:
+                        last_gps = frame
+                if last_gps is not None:
+                    self.latest = last_gps
                     self.received_at = now
                     self.render(self.latest)
                 elif now - max(self.connected_at, self.received_at) >= USB_TIMEOUT_S:
                     self.latest = None
                     self.render(None)
                     self.position.set("Sin tramas GPS en este puerto")
+                if last_mag is not None:
+                    age = last_mag.age_ms
+                    self.mag_expires_at = now + (MAG_TIMEOUT_S if age is None else (MAG_FRESH_MS - age) / 1_000)
+                    self.render_mag(last_mag)
+                elif now >= self.mag_expires_at:
+                    self.render_mag(None)
         self.root.after(50, self.update)
 
     def close(self):

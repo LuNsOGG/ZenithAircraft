@@ -3,6 +3,7 @@
 #include "bmi160.h"
 #include "bz251.h"
 #include "main.h"
+#include "qmc5883.h"
 #include "sd_export.h"
 #include "serial_output.h"
 #include "usart2.h"
@@ -21,6 +22,8 @@ volatile uint32_t test_count, test_failures, test_first_failure;
 volatile uint32_t g_tim2_irq_count;
 volatile bz251_fix_t g_bz251_fix;
 volatile bz251_status_t g_bz251_status;
+volatile qmc5883_sample_t g_qmc5883_sample;
+volatile qmc5883_status_t g_qmc5883_status;
 volatile usart2_status_t g_usart2_status;
 volatile bmi160_sample_t g_bmi160_sample;
 volatile bmi160_status_t g_bmi160_status;
@@ -35,6 +38,8 @@ static const char *commands;
 static uint32_t time_us, free_bytes, alt_frames, imu_frames, gps_frames, sd_requests;
 static bool connected;
 static char gps_line[512];
+static char mag_line[192];
+static uint32_t mag_frames;
 
 uint32_t Platform_TimeUs(void) { return time_us; }
 bool Bmi160_IsFresh(uint32_t tick_ms) { (void)tick_ms; return true; }
@@ -82,6 +87,10 @@ uint32_t tud_cdc_n_write(uint8_t interface, const void *buffer, uint32_t length)
         memcpy(gps_line, line, length);
         gps_line[length] = '\0';
         ++gps_frames;
+    } else if (strncmp(line, "{\"mag\":1,", 9U) == 0 && length < sizeof mag_line) {
+        memcpy(mag_line, line, length);
+        mag_line[length] = '\0';
+        ++mag_frames;
     } else {
         CHECK(false);
     }
@@ -144,5 +153,40 @@ void Test_Run(void)
     Service(2800000U, 1024U);
     Service(2825000U, 1024U);
     CHECK(alt_frames == 9U && imu_frames == 7U && gps_frames == 2U);
+
+    CHECK(mag_frames == 0U);
+    g_qmc5883_sample = (qmc5883_sample_t){
+        .sequence = 7U, .time_ms = 2880U, .axes = {-32768, 0, 32767}, .valid = true
+    };
+    g_qmc5883_status.model = QMC5883_L;
+    commands = "GPS ON\nMAG ON\n";
+    Service(2850000U, 1024U);
+    Service(2875000U, 1024U);
+    Service(2885000U, 1024U);
+    CHECK(gps_frames == 3U && strstr(gps_line, "\"age_ms\":-1,\"proto\":0,\"valid\":0") != NULL);
+    CHECK(mag_frames == 1U && strstr(mag_line, "\"age_ms\":5,\"ok\":1,\"model\":1") != NULL);
+    CHECK(strstr(mag_line, "\"b_lsb\":[-32768,0,32767]") != NULL);
+    CHECK(strstr(mag_line, "\"heading_cdeg\":18000") != NULL);
+    commands = "GPS OFF\n";
+    g_qmc5883_sample.time_ms = 2950U;
+    g_qmc5883_sample.axes[0] = 0;
+    g_qmc5883_sample.axes[1] = -200;
+    Service(2950000U, 1024U);
+    Service(2985000U, 1024U);
+    CHECK(mag_frames == 2U && strstr(mag_line, "\"heading_cdeg\":27000") != NULL);
+    g_qmc5883_sample.time_ms = 3050U;
+    g_qmc5883_sample.axes[1] = 0;
+    Service(3050000U, 1024U);
+    Service(3085000U, 1024U);
+    CHECK(mag_frames == 3U && strstr(mag_line, "\"heading_cdeg\":null") != NULL);
+    Service(3300000U, 1024U);
+    Service(3325000U, 1024U);
+    CHECK(mag_frames == 4U && strstr(mag_line, "\"age_ms\":-1,\"ok\":0") != NULL);
+    CHECK(strstr(mag_line, "\"b_lsb\":null") != NULL);
+    CHECK(strstr(mag_line, "\"heading_cdeg\":null") != NULL);
+    commands = "MAG OFF\n";
+    Service(3450000U, 1024U);
+    Service(3475000U, 1024U);
+    CHECK(mag_frames == 4U);
     Test_Done();
 }

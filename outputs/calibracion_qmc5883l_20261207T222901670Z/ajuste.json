@@ -1,0 +1,50 @@
+{
+  "method": "Elipsoide 3D sim\u00e9trico, ajuste radial robusto ponderado por orientaci\u00f3n",
+  "qmc5883l_samples": 1586,
+  "samples_reserved": 312,
+  "direction_octants": [
+    70,
+    55,
+    17,
+    18,
+    1030,
+    235,
+    105,
+    56
+  ],
+  "raw_radius_rms_percent": 20.36,
+  "calibrated_radius_rms_percent": 9.103,
+  "calibrated_radius_p95_percent": 25.195,
+  "north_reference_deg": 1,
+  "east_reference_deg": 90,
+  "east_offset_only_deg": 134.646,
+  "east_with_calibration_deg": 101.731,
+  "east_error_deg": 11.731,
+  "calibrated_radius_lsb": 1125.1102,
+  "profile": {
+    "model": 1,
+    "offsetLsb": [
+      121.117881,
+      338.52145,
+      38.012696
+    ],
+    "inverseSoftIron": [
+      [
+        1.091503,
+        -0.00833351,
+        -0.008699792
+      ],
+      [
+        -0.00833351,
+        1.025984012,
+        0.014560166
+      ],
+      [
+        -0.008699792,
+        0.014560166,
+        0.893294557
+      ]
+    ],
+    "bodyYawRotationDeg": 79.271055
+  }
+}

@@ -5,6 +5,7 @@
 #include "bz251.h"
 #include "ff.h"
 #include "main.h"
+#include "qmc5883.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -14,7 +15,7 @@
 #define LOG_ROW_PERIOD_US 5000U
 #define LOG_SENSOR_AGE_LIMIT_US 100000U
 #define LOG_STAGE_BYTES 4096U
-#define LOG_ROW_BYTES 448U
+#define LOG_ROW_BYTES 576U
 #define LOG_MOUNT_RETRY_US 2000000U
 #define LOG_SYNC_PERIOD_US 1000000U
 #define LOG_LAST_SESSION 99999U
@@ -26,18 +27,23 @@ static const char csv_header[] =
     "imu_ax_mm_s2,imu_ay_mm_s2,imu_az_mm_s2,imu_gx_mdeg_s,imu_gy_mdeg_s,imu_gz_mdeg_s,"
     "imu_saturated_axes,sd_rows_dropped,schedule_rows_missed,bmp_events_overrun,bmi_errors,"
     "gps_sequence,gps_age_ms,gps_protocol,gps_valid,gps_lat_e7,gps_lon_e7,gps_alt_msl_mm,"
-    "gps_speed_mm_s,gps_cog_e5,gps_sv,gps_hdop_centi,gps_utc_ms\r\n";
+    "gps_speed_mm_s,gps_cog_e5,gps_sv,gps_hdop_centi,gps_utc_ms,"
+    "imu_time_ms,mag_sequence,mag_time_ms,mag_age_ms,mag_valid,mag_model,mag_error,"
+    "mag_bx_lsb,mag_by_lsb,mag_bz_lsb\r\n";
 
 typedef struct {
     uint64_t time_us, reference_time_us;
     double pressure_pa, temperature_c, reference_pa;
     sd_log_altitudes_t altitudes;
     uint32_t sequence, bmp_sequence, imu_sequence, reference_revision;
+    uint32_t imu_time_ms, mag_sequence, mag_time_ms;
     uint32_t row_drops, missed_rows, bmp_overruns, bmi_errors;
     int32_t bmp_age_us, imu_age_us, gps_age_ms;
     int32_t accel_mm_s2[3], gyro_mdeg_s[3];
     bz251_fix_t gps;
+    int16_t mag_axes[3], mag_age_ms;
     uint8_t saturated_axes;
+    uint8_t mag_model, mag_error;
     bool bmp_values, bmp_valid, imu_valid, reference_ready, reference_changed;
 } log_record_t;
 
@@ -104,6 +110,7 @@ void SdLogger_ImuSample(const bmi160_sample_t *sample)
     last_imu_us = Timestamp(sample->time_us);
     have_imu = true;
     latest.imu_sequence = sample->sequence;
+    latest.imu_time_ms = sample->time_ms;
     memcpy(latest.accel_mm_s2, sample->accel_mm_s2, sizeof latest.accel_mm_s2);
     memcpy(latest.gyro_mdeg_s, sample->gyro_mdeg_s, sizeof latest.gyro_mdeg_s);
     latest.saturated_axes = sample->saturated_axes;
@@ -170,8 +177,17 @@ void SdLogger_Capture(bool imu_fresh)
     row->altitudes.estimated_valid = row->altitudes.estimated_valid &&
         row->bmp_age_us >= 0 && g_baro_estimated_valid != 0U;
     row->imu_valid = imu_fresh && row->imu_age_us >= 0;
+    const uint32_t tick_ms = g_tim2_irq_count;
     row->gps = g_bz251_fix;
-    row->gps_age_ms = Bz251_AgeMs(&row->gps, g_tim2_irq_count);
+    row->gps_age_ms = Bz251_AgeMs(&row->gps, tick_ms);
+    const qmc5883_sample_t mag = g_qmc5883_sample;
+    const uint32_t mag_age_ms = tick_ms - mag.time_ms;
+    row->mag_sequence = mag.sequence;
+    row->mag_time_ms = mag.time_ms;
+    row->mag_age_ms = mag.valid && mag_age_ms < QMC5883_FRESH_MS ? (int16_t)mag_age_ms : -1;
+    row->mag_model = (uint8_t)g_qmc5883_status.model;
+    row->mag_error = (uint8_t)g_qmc5883_status.error;
+    memcpy(row->mag_axes, mag.axes, sizeof row->mag_axes);
     row->row_drops = g_sd_logger_row_drops;
     row->missed_rows = g_sd_logger_missed_rows;
     row->bmp_overruns = g_bmp388_event_overrun_count;
@@ -302,9 +318,16 @@ static int FormatRecord(char *out, size_t size, const log_record_t *row)
     FormatGpsValue(sv, gps->satellites, gps_valid, BZ251_SATELLITES);
     FormatGpsValue(hdop, gps->hdop_centi, gps_valid, BZ251_HDOP);
     FormatGpsValue(utc, (int32_t)gps->utc_ms, gps_valid, BZ251_UTC);
+    const unsigned mag_valid = row->mag_age_ms >= 0;
+    char mag_axes[21] = ",,";
+    if (mag_valid) {
+        (void)snprintf(mag_axes, sizeof mag_axes, "%d,%d,%d",
+                       (int)row->mag_axes[0], (int)row->mag_axes[1], (int)row->mag_axes[2]);
+    }
     return snprintf(out, size,
-        "5,%s,%lu,%lu,%ld,%s,%u,%s,%s,%u,%u,%lu,%s,%s,%lu,%ld,%u,%s,%lu,%lu,%lu,%lu,"
-        "%lu,%ld,%u,%u,%s,%s,%s,%s,%s,%s,%s,%s\r\n",
+        "6,%s,%lu,%lu,%ld,%s,%u,%s,%s,%u,%u,%lu,%s,%s,%lu,%ld,%u,%s,%lu,%lu,%lu,%lu,"
+        "%lu,%ld,%u,%u,%s,%s,%s,%s,%s,%s,%s,%s,"
+        "%lu,%lu,%lu,%d,%u,%u,%u,%s\r\n",
         time, (unsigned long)row->sequence, (unsigned long)row->bmp_sequence,
         (long)row->bmp_age_us, pressure_temperature, (unsigned)row->bmp_valid,
         relative, estimated, (unsigned)row->altitudes.relative_valid, (unsigned)row->altitudes.estimated_valid,
@@ -313,7 +336,10 @@ static int FormatRecord(char *out, size_t size, const log_record_t *row)
         (unsigned long)row->row_drops, (unsigned long)row->missed_rows,
         (unsigned long)row->bmp_overruns, (unsigned long)row->bmi_errors,
         (unsigned long)gps->sequence, (long)row->gps_age_ms, gps_protocol, gps_valid,
-        lat, lon, alt, speed, course, sv, hdop, utc);
+        lat, lon, alt, speed, course, sv, hdop, utc,
+        (unsigned long)row->imu_time_ms, (unsigned long)row->mag_sequence,
+        (unsigned long)row->mag_time_ms, (int)row->mag_age_ms, mag_valid,
+        (unsigned)row->mag_model, (unsigned)row->mag_error, mag_axes);
 }
 
 static bool StageRow(int length)

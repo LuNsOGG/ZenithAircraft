@@ -575,6 +575,87 @@ async function run() {
     replay.seek(7.5);
     assert.deepEqual(replay.read().snapshot, expected);
   });
+  await check("CSV v6 comparte el rumbo calibrado de USB y lo recupera al saltar", async () => {
+    const h = harness({ useInstalledCalibration: true });
+    const { SixPackCsvReplay, SixPackUsbTelemetry } = h.context.window;
+    const live = SixPackUsbTelemetry.createTelemetry();
+    const decoder = SixPackUsbTelemetry.createDecoder();
+    const [headerV5, , , template] = v5.trimEnd().split(/\r?\n/);
+    const header = `${headerV5},imu_time_ms,mag_sequence,mag_time_ms,mag_age_ms,mag_valid,mag_model,mag_error,` +
+      "mag_bx_lsb,mag_by_lsb,mag_bz_lsb";
+    const columns = header.split(",");
+    const lines = [header];
+    const expected = new Map();
+    const times = [...Array.from({ length: 40 }, (_, i) => i * 5),
+      ...Array.from({ length: 117 }, (_, i) => 200 + i * 50)];
+    const boardTime = time => (0xffffff00 + time) >>> 0;
+    let magSeq = 0, magTime = 0;
+    for (const time of times) {
+      const imuTime = Math.floor(time / 50) * 50;
+      const imu = { imu: 1, seq: imuTime / 50 + 1, ms: boardTime(imuTime), age_ms: time - imuTime,
+        ok: 1, state: 2, addr: 0x69, id: 0xd1, err: 0, errors: 0, drops: 0,
+        a_mm_s2: [0, 0, 9807], g_mdps: [0, 0, -2000], sat: 0 };
+      if (time % 100 === 0 && (time < 4600 || time >= 5500)) {
+        magSeq += 1;
+        magTime = Math.max(time - 20, 0);
+      }
+      const magAge = time - magTime;
+      const magOk = Number(magAge < 250);
+      const mag = { mag: 1, seq: magSeq, ms: boardTime(magTime), age_ms: magOk ? magAge : -1,
+        ok: magOk, model: 1, err: 0, errors: 0, drops: 0, b_lsb: magOk ? [12000, -900, 3100] : null };
+      for (const frame of [imu, mag]) live.ingest(decoder.decodeLine(JSON.stringify(frame)), time);
+      if (time % 50 === 0) expected.set(time, live.read(time));
+
+      const cells = template.split(",");
+      for (const [name, value] of Object.entries({
+        format_version: 6, time_us: 13_000_000 + time * 1000, sequence: 1 + time / 5,
+        imu_sequence: imu.seq, imu_time_ms: imu.ms, imu_age_us: imu.age_ms * 1000, imu_valid: 1,
+        imu_ax_mm_s2: 0, imu_ay_mm_s2: 0, imu_az_mm_s2: 9807, imu_gx_mdeg_s: 0,
+        imu_gy_mdeg_s: 0, imu_gz_mdeg_s: -2000, imu_saturated_axes: 0,
+        mag_sequence: mag.seq, mag_time_ms: mag.ms, mag_age_ms: mag.age_ms,
+        mag_valid: mag.ok, mag_model: mag.model, mag_error: mag.err,
+        mag_bx_lsb: mag.b_lsb?.[0] ?? "", mag_by_lsb: mag.b_lsb?.[1] ?? "", mag_bz_lsb: mag.b_lsb?.[2] ?? ""
+      })) cells[columns.indexOf(name)] = value;
+      lines.push(cells.join(","));
+    }
+    const csv = [...lines, ""].join("\r\n");
+    let clock = 0;
+    const replay = SixPackCsvReplay.create(csv, () => clock);
+    assert.equal(replay.version, 6);
+    const readings = new Map();
+    replay.play();
+    for (const [time, liveReading] of expected) {
+      clock = time;
+      const { snapshot } = replay.read();
+      readings.set(time, snapshot);
+      assert.deepEqual(snapshot.fields.heading, liveReading.fields.heading, `Rumbo a ${time} ms`);
+      assert.equal(snapshot.magnetometer?.planarHeadingDeg ?? null, liveReading.magnetometer?.planarHeadingDeg ?? null);
+    }
+    assert.equal(readings.get(100).fields.heading.reference, "relative");
+    assert.equal(readings.get(200).fields.heading.reference, "magnetic");
+    assert.equal(readings.get(5100).fields.heading.reference, "gyro");
+    assert.equal(readings.get(5500).fields.heading.reference, "magnetic");
+    replay.seek(0);
+    replay.read();
+    replay.seek(5.1);
+    assert.deepEqual(replay.read().snapshot, readings.get(5100));
+
+    await h.ids["mode-csv"].click();
+    h.ids["csv-file"].files = [{ name: "rumbo-v6.csv", text: async () => csv }];
+    await h.ids["csv-file"].dispatch("change");
+    h.ids["csv-progress"].value = .2;
+    await h.ids["csv-progress"].dispatch("change");
+    h.flush();
+    assert.equal(h.ids["topbar-rate"].textContent, "CSV V6");
+    assert.equal(h.ids["usb-mag-reading"].hidden, false);
+    assert.match(h.ids["usb-hi-note"].textContent, /Calibración de banco/);
+    assert.equal(h.drawn.heading.reference, "magnetic");
+
+    const invalidMag = lines[1].split(",");
+    invalidMag[columns.indexOf("mag_age_ms")] = -1;
+    assert.throws(() => SixPackCsvReplay.create([header, invalidMag.join(","), ""].join("\n"), () => 0),
+      /Línea 2: Validez magnética incoherente/);
+  });
   return { passed: passed.length, tests: passed };
 }
 

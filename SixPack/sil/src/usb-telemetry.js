@@ -142,10 +142,11 @@ window.SixPackUsbTelemetry = (() => {
     };
   }
 
-  function decodeMag(data) {
+  function decodeMag(data, includeDiagnostics = true) {
     const { seq, ms, age_ms: ageMs, ok, model, err, errors, drops, b_lsb: axesLsb } = data;
     const heading = data.heading_cdeg ?? null;
-    if (data.mag !== 1 || ![seq, ms, errors, drops].every(value => uint(value)) ||
+    if (data.mag !== 1 || !uint(seq) || !uint(ms) ||
+        (includeDiagnostics && (!uint(errors) || !uint(drops))) ||
         !uint(ok, 1) || !uint(model, 2) || !uint(err, 4) ||
         (heading !== null && !uint(heading, 35999))) {
       throw new Error("Trama magnética inválida");
@@ -445,10 +446,10 @@ window.SixPackUsbTelemetry = (() => {
       : { valid: false, value: null, error, reason };
   }
 
-  function createTelemetry(source = "usb", onIndication) {
+  function createTelemetry(source = "usb", onIndication, { magnetic = source === "usb" } = {}) {
     const estimator = createAttitudeEstimator();
     const recorded = source === "csv";
-    const magneticHeading = source === "usb" ? createMagneticHeading() : null;
+    const magneticHeading = magnetic ? createMagneticHeading() : null;
     const isFresh = age => recorded ? age < CSV_SAMPLE_FRESH_MS : age <= STALE_AFTER_MS;
     const retainedMs = recorded ? CSV_RETAINED_MS : USB_RETAINED_MS;
     const holdMs = recorded ? CSV_HOLD_MS : STALE_AFTER_MS;
@@ -663,5 +664,6 @@ window.SixPackUsbTelemetry = (() => {
     return { ingest, read, reset, save, restore };
   }
 
-  return { createDecoder, createTelemetry, decodeRecordedGps: data => decodeGps(data, false) };
+  return { createDecoder, createTelemetry, decodeRecordedGps: data => decodeGps(data, false),
+    decodeRecordedMag: data => decodeMag(data, false) };
 })();

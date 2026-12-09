@@ -1,15 +1,17 @@
 "use strict";
 
 window.SixPackCsvReplay = (() => {
-  const header = "format_version,time_us,sequence,bmp_sequence,bmp_age_us,pressure_pa,temperature_c," +
+  const headerV5 = "format_version,time_us,sequence,bmp_sequence,bmp_age_us,pressure_pa,temperature_c," +
     "bmp_valid,relative_altitude_m,estimated_altitude_m,relative_valid,estimated_valid," +
     "reference_revision,reference_time_us,reference_pa,imu_sequence,imu_age_us,imu_valid," +
     "imu_ax_mm_s2,imu_ay_mm_s2,imu_az_mm_s2,imu_gx_mdeg_s,imu_gy_mdeg_s,imu_gz_mdeg_s," +
     "imu_saturated_axes,sd_rows_dropped,schedule_rows_missed,bmp_events_overrun,bmi_errors," +
     "gps_sequence,gps_age_ms,gps_protocol,gps_valid,gps_lat_e7,gps_lon_e7,gps_alt_msl_mm," +
     "gps_speed_mm_s,gps_cog_e5,gps_sv,gps_hdop_centi,gps_utc_ms";
-  const columns = header.split(",");
-  const byName = Object.fromEntries(columns.map((name, index) => [name, index]));
+  const magAxes = ["mag_bx_lsb", "mag_by_lsb", "mag_bz_lsb"];
+  const headerV6 = headerV5 + ",imu_time_ms,mag_sequence,mag_time_ms,mag_age_ms,mag_valid,mag_model,mag_error," +
+    magAxes.join(",");
+  const versions = new Map([[headerV5, 5], [headerV6, 6]]);
   const gpsFieldsByBit = [["lat_e7", "lon_e7"], ["alt_msl_mm"], ["speed_mm_s"], ["cog_e5"], ["sv"], ["hdop_centi"], ["utc_ms"]];
   const CHECKPOINT_INTERVAL_MS = 5000;
   const LOG_PERIOD_MS = 5;
@@ -17,22 +19,28 @@ window.SixPackCsvReplay = (() => {
 
   function* prepare(text) {
     const lines = text.split(/\r?\n/);
-    if (lines[0].replace(/^\uFEFF/, "") !== header) throw new Error("Selecciona un CSV v5 de ZenithAircraft.");
+    const header = lines[0].replace(/^\uFEFF/, "");
+    const version = versions.get(header);
+    if (!version) throw new Error("Selecciona un CSV v5 o v6 de ZenithAircraft.");
+    const rowVersion = String(version);
+    const magnetic = version === 6;
+    const columns = header.split(",");
+    const byName = Object.fromEntries(columns.map((name, index) => [name, index]));
     const incompleteTail = lines.length > 1 && lines.at(-1) !== "";
     if (lines.length > 1) lines.pop();
     const rows = [];
     const timeline = window.SixPackIndicationTimeline.create("csv");
-    const telemetry = window.SixPackUsbTelemetry.createTelemetry("csv", timeline.append);
+    const telemetry = window.SixPackUsbTelemetry.createTelemetry("csv", timeline.append, { magnetic });
     const checkpoints = [{ timeMs: -1, next: 0, state: telemetry.save() }];
     let checkpointAt = 0;
-    let firstUs, lastUs = -1, lastSequence, lastBaro, lastImu, lastGps;
+    let firstUs, lastUs = -1, lastSequence, lastBaro, lastImu, lastGps, lastMag;
     let slots = 0;
     let quality;
 
     for (let i = 1; i < lines.length; i += 1) {
       if (i % IMPORT_BATCH_ROWS === 0) yield;
       const cells = lines[i].split(",");
-      if (cells.length !== columns.length || cells[0] !== "5") throw new Error(`Formato inválido en la línea ${i + 1}.`);
+      if (cells.length !== columns.length || cells[0] !== rowVersion) throw new Error(`Formato inválido en la línea ${i + 1}.`);
       function number(name) {
         const cell = cells[byName[name]];
         const value = Number(cell);
@@ -80,15 +88,35 @@ window.SixPackCsvReplay = (() => {
         const imuSeq = integer("imu_sequence");
         const imuAge = integer("imu_age_us", -1, 99_999);
         const imuOk = integer("imu_valid", 0, 1);
+        const imuMs = magnetic ? integer("imu_time_ms") : sampleMs(imuAge);
         if (imuOk && imuAge < 0) throw new Error("La IMU válida no tiene una muestra vigente.");
-        if (lastImu?.seq !== imuSeq || lastImu.ok !== imuOk) {
+        if (lastImu?.seq !== imuSeq || lastImu.ok !== imuOk || (magnetic && lastImu.ms !== imuMs)) {
           lastImu = {
-            kind: "bmi160", seq: imuSeq, ms: sampleMs(imuAge), age_ms: Math.max(0, imuAge) / 1000,
+            kind: "bmi160", seq: imuSeq, ms: imuMs, age_ms: Math.max(0, imuAge) / 1000,
             ok: imuOk, sat: imuOk ? integer("imu_saturated_axes", 0, 63) : 0,
             a_mm_s2: imuOk ? ["x", "y", "z"].map(axis => integer(`imu_a${axis}_mm_s2`, -39_227, 39_227)) : null,
             g_mdps: imuOk ? ["x", "y", "z"].map(axis => integer(`imu_g${axis}_mdeg_s`, -500_000, 500_000)) : null
           };
           frames.push(lastImu);
+        }
+
+        if (magnetic) {
+          const seq = integer("mag_sequence");
+          const ms = integer("mag_time_ms");
+          const ageMs = integer("mag_age_ms", -1, 249);
+          const ok = integer("mag_valid", 0, 1);
+          const model = integer("mag_model", 0, 2);
+          const err = integer("mag_error", 0, 4);
+          if (Boolean(ok) !== (ageMs >= 0) || (!ok && magAxes.some(name => cells[byName[name]] !== ""))) {
+            throw new Error("Validez magnética incoherente.");
+          }
+          if (lastMag?.seq !== seq || lastMag.ms !== ms || lastMag.ok !== ok || lastMag.model !== model || lastMag.err !== err) {
+            const bLsb = ok ? magAxes.map(name => integer(name, -32768, 32767)) : null;
+            frames.push(window.SixPackUsbTelemetry.decodeRecordedMag({
+              mag: 1, seq, ms, age_ms: ageMs, ok, model, err, b_lsb: bLsb
+            }));
+            lastMag = { seq, ms, ok, model, err };
+          }
         }
 
         const seq = integer("gps_sequence");
@@ -115,13 +143,13 @@ window.SixPackCsvReplay = (() => {
       }
     }
     if (!rows.length) throw new Error("El CSV no contiene filas completas.");
-    return { rows, checkpoints, timeline, incompleteTail, quality };
+    return { version, rows, checkpoints, timeline, incompleteTail, quality };
   }
 
-  function createPlayback({ rows, checkpoints, timeline, incompleteTail, quality }, clock) {
+  function createPlayback({ version, rows, checkpoints, timeline, incompleteTail, quality }, clock) {
     const duration = rows.at(-1).timeMs / 1000;
     const playback = window.SixPackPlayback.create(duration || 0.001, clock);
-    const telemetry = window.SixPackUsbTelemetry.createTelemetry("csv");
+    const telemetry = window.SixPackUsbTelemetry.createTelemetry("csv", undefined, { magnetic: version === 6 });
     let lastMs = -1;
     let next = 0;
 
@@ -157,7 +185,7 @@ window.SixPackCsvReplay = (() => {
     }
 
     return {
-      rowCount: rows.length, incompleteTail, quality, read,
+      version, rowCount: rows.length, incompleteTail, quality, read,
       play: playback.play, pause: playback.pause, seek: playback.seek
     };
   }

@@ -16,7 +16,7 @@ La compilación genera `build/Debug/zenith_aircraft.elf`, `.hex`, `.bin` y `.map
 
 ## Registro autónomo en microSD
 
-El CSV v5 guarda en cada fila la presión, temperatura y alturas del BMP388, los seis ejes del BMI160 y la última solución del GPS BZ-251. La [guía del registrador](sd/README.md) incluye unidades, validez, cadencia nominal de 200 filas/s, descarga por USB-C y pruebas de banco. El [ejemplo v5 para SIL SixPack](sd/sixpack_log_v5.csv) muestra el arranque sin mensajes GPS, un mensaje sin posición y una solución reutilizada.
+El CSV v6 guarda las lecturas del BMP388, BMI160, GPS BZ-251 y QMC5883 a una cadencia nominal de 200 filas/s. La [guía del registrador](sd/README.md) documenta las columnas, las unidades, la validez y la descarga por USB-C. El [ejemplo v5 para SIL SixPack](sd/sixpack_log_v5.csv) conserva un registro compatible de la versión anterior.
 
 ## Estructura y alcance actual
 

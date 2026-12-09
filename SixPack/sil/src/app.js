@@ -243,7 +243,8 @@
       : dynamic.state === "idle" ? "FUENTE: MANUAL" : "FUENTE: SECUENCIA DINÁMICA";
     topbarSource.textContent = mode === "usb" ? "USB EN VIVO" : mode === "csv" ? "REGISTRO SD"
       : dynamic.state === "idle" ? "ENTRADA MANUAL" : "SECUENCIA DINÁMICA";
-    topbarRate.textContent = mode === "usb" ? "CDC · 20/10 Hz NOMINALES" : mode === "csv" ? "CSV V5" : "MUESTREO 10 Hz";
+    const csvRate = csvPlayback ? `CSV V${csvPlayback.version}` : "CSV";
+    topbarRate.textContent = mode === "usb" ? "CDC · 20/10 Hz NOMINALES" : mode === "csv" ? csvRate : "MUESTREO 10 Hz";
     presentationPause.hidden = !presentation || mode !== "sil" || !["playing", "paused"].includes(dynamic.state);
     presentationPause.textContent = dynamic.state === "playing" ? "Pausar" : "Continuar";
     updateScenarioButtons();
@@ -289,7 +290,7 @@
     updateText(gpsUi.course, bearingText(course == null ? null : Math.round(course * 10)));
     updateText(gpsUi.courseNote, course != null ? "Norte verdadero" : speed != null && speed < COURSE_MIN_SPEED_MPS
       ? `Velocidad inferior a ${COURSE_MIN_SPEED_MPS} m/s` : "Curso sin determinar");
-    gpsUi.magnetometer.hidden = mode !== "usb";
+    gpsUi.magnetometer.hidden = mode !== "usb" && csvPlayback?.version !== 6;
     const heading = magnetometer?.planarHeadingDeg;
     updateText(gpsUi.magneticHeading, bearingText(heading == null ? null : Math.round(heading * 10)));
 
@@ -314,7 +315,7 @@
     const heading = fields.heading;
     const referenceNote = heading.reference === "magnetic" && heading.calibrated
       ? "Rumbo magnético fusionado · Calibración de banco" : headingNotes[heading.reference ?? "relative"];
-    const headingNote = mode === "csv" ? "Guiñada relativa · Con deriva"
+    const headingNote = mode === "csv" && csvPlayback?.version !== 6 ? "Guiñada relativa · Con deriva"
       : heading.retained ? "Último rumbo retenido"
       : heading.valid ? referenceNote : "Esperando rumbo del BMI160";
     updateText(usbUi.heading, headingNote);
@@ -391,6 +392,7 @@
       csvLoading = false;
       csvUi.file.disabled = false;
       csvUi.file.value = "";
+      updateDynamicUi();
       refreshCsv();
     }
   }

@@ -1,6 +1,6 @@
 # Registrador autónomo en microSD
 
-El firmware adquiere el BMP388 por SPI1, el BMI160 por I²C1 y el GPS BZ-251 por USART2. El registrador reutiliza las lecturas que alimentan la telemetría USB CDC. Un CSV v5 por sesión guarda las lecturas más recientes de los tres sensores en cada fila. El registro arranca de forma autónoma con la placa alimentada.
+El registrador reutiliza las lecturas del BMP388 por SPI1, del BMI160 por I²C1, del GPS BZ-251 por USART2 y del QMC5883 por I²C de software. Un CSV v6 por sesión guarda una instantánea de las últimas muestras. El registro arranca de forma autónoma con la placa alimentada.
 
 ## SDIO del lector integrado
 
@@ -28,6 +28,19 @@ El transporte usa SD nativo de un bit con DMA2 Stream 3, canal 4. Comparte PLLQ 
 - Al fallar una escritura, `g_sd_logger_unconfirmed_rows` cuenta las filas aceptadas pendientes de confirmación, incluidas las filas que FatFs recibió desde el último `f_sync` exitoso. Las filas nuevas rechazadas después del fallo incrementan los contadores de pérdida. Un corte puede afectar registros recientes, el último sector y metadatos FAT. La sincronización periódica reduce la exposición, sin garantía de integridad frente a cortes.
 
 El código de FatFs es R0.16 con los parches oficiales 1 y 2. Se incluyen su licencia, las fuentes usadas y una configuración sin exFAT, nombres largos ni funciones de formateo. El SHA-256 del archivo original descargado es `99f7dc1f7e095356e4a9e3dbe29959090d8b948afe2bbc5441e52fdf4b85449e`. [Archivo oficial](https://elm-chan.org/fsw/ff/archives.html) · [Parches oficiales](https://elm-chan.org/fsw/ff/patches.html)
+
+## CSV v6 para SIL SixPack
+
+Cada fila usa `format_version=6`, conserva el orden de las 41 columnas de v5 y añade 10 campos al final.
+
+| Columnas | Uso |
+| --- | --- |
+| `imu_time_ms`, `mag_time_ms` | Marcas de adquisición del BMI160 y QMC5883 en TIM2, en ms módulo 2³². Coinciden con `ms` en las tramas USB. |
+| `mag_sequence`, `mag_age_ms`, `mag_valid` | Secuencia de la muestra, edad al capturar la fila en ms y validez. Una muestra vigente tiene edad de 0 a 249 ms. La edad es `-1` cuando `mag_valid=0`. |
+| `mag_model`, `mag_error` | Modelo QMC5883 y código de estado de adquisición. Usan la misma codificación que `model` y `err` por USB. |
+| `mag_bx_lsb`, `mag_by_lsb`, `mag_bz_lsb` | Tres ejes nativos en LSB, enteros de 16 bits con signo. Quedan vacíos cuando `mag_valid=0`. |
+
+El SIL usa `time_us` para reproducir la sesión y las marcas de TIM2 para alinear la fusión. Las filas que reutilizan una muestra magnética conservan su secuencia y su tiempo de adquisición.
 
 ## CSV v5 para SIL SixPack
 
@@ -90,7 +103,7 @@ python -B tools/download_sd.py --finish --out-dir build/descargas
 python -B tools/download_sd.py --file LOG00001.CSV --out-dir build/descargas
 ```
 
-`--finish` finaliza la sesión actual, vacía la cola y sincroniza y cierra el CSV antes de descargarlo. La adquisición y la telemetría USB CDC siguen funcionando. El siguiente arranque crea otra sesión. `--file` lee una sesión cerrada de v1 a v5 mientras el registrador puede seguir escribiendo en su archivo actual. Sin opciones de selección, el cliente descarga la sesión actual si ya está cerrada. Los nombres de salida existentes se conservan y una transferencia incompleta queda como `.part`.
+`--finish` finaliza la sesión actual, vacía la cola y sincroniza y cierra el CSV antes de descargarlo. La adquisición y la telemetría USB CDC siguen funcionando. El siguiente arranque crea otra sesión. `--file` lee una sesión cerrada de v1 a v6 mientras el registrador puede seguir escribiendo en su archivo actual. Sin opciones de selección, el cliente descarga la sesión actual si ya está cerrada. Los nombres de salida existentes se conservan y una transferencia incompleta queda como `.part`.
 
 El puerto intercala telemetría JSON `v:1` con mensajes de descarga `sd:1`. El cliente comprueba orden, cantidad de bytes y CRC32 del archivo, e informa cuántas tramas de alturas recibió durante la descarga. El protocolo acepta `SD FINISH`, `SD GET`, `SD GET LOG00001.CSV` y `SD CANCEL` como líneas ASCII. La exportación usa un bloque de 192 bytes, apertura de archivo en lectura y espacio reservado a la telemetría en el búfer CDC.
 

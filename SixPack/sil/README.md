@@ -79,7 +79,7 @@ indicaciones.
 
 ## Reproducción de la microSD
 
-Selecciona **Registro SD**, abre un `LOGnnnnn.CSV` v5 copiado al equipo y pulsa
+Selecciona **Registro SD**, abre un `LOGnnnnn.CSV` v5 o v6 copiado al equipo y pulsa
 **Reproducir**. El archivo se lee localmente. Puedes pausar y elegir un instante
 de la grabación con el control de tiempo. El tiempo de reproducción empieza
 en la primera fila registrada. Si falta el salto de línea que termina la
@@ -90,9 +90,11 @@ Junto al control de tiempo se indica la proporción de intervalos con fila y
 los contadores acumulados al final del archivo. Al entrar en un hueco, el
 panel muestra el intervalo de tiempo y los saltos de secuencia detectados.
 
-El panel aplica las edades y la validez de las lecturas registradas. Usa el
-BMP388 para el altímetro y el VSI, el BMI160 para la actitud con guiñada relativa
-y el BZ-251 para GS y curso. La descarga por USB se realiza con
+El panel usa el BMP388 para altitud y VSI, el BMI160 para actitud y el BZ-251 para GS y curso.
+Con v5, el HI indica guiñada relativa. En v6, los ejes del QMC5883 y las marcas de tiempo
+del BMI160 alimentan la misma fusión y calibración de USB en vivo. El HI muestra REL, MAG o GIRO
+según la vigencia de la referencia magnética en el tiempo de la grabación.
+La descarga por USB se realiza con
 [`download_sd.py`](../../Zenith/firmware/stm32f407/sd/README.md#descarga-por-usb-cdc).
 
 ## Pruebas de desarrollo
